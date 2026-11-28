@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   check:
@@ -15,17 +16,26 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build frontend
+      - name: Check types and regressions in both editions
+        run: npm test
+
+      - name: Prepare frontend assets for Tauri
         run: npm run build
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Check Rust backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+      - name: Test Local Rust backend
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --test regressions
+
+      - name: Check Online Rust configuration
+        shell: pwsh
+        run: |
+          $env:TAURI_CONFIG = Get-Content -Raw src-tauri/tauri.online.conf.json
+          cargo check --manifest-path src-tauri/Cargo.toml --locked

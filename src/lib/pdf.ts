@@ -6,9 +6,14 @@ import { parseBookFileName } from "./filename";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
+export function openPdf(data: ArrayBuffer) {
+  return pdfjs.getDocument({ data: data.slice(0) });
+}
+
 export async function inspectPdf(data: ArrayBuffer, fileName: string): Promise<InspectedBook> {
-  const doc = await pdfjs.getDocument({ data: data.slice(0) }).promise;
+  const task = openPdf(data);
   try {
+    const doc = await task.promise;
     const metadata = (await doc.getMetadata().catch(() => null)) as
       | { info?: Record<string, unknown> }
       | null;
@@ -38,6 +43,6 @@ export async function inspectPdf(data: ArrayBuffer, fileName: string): Promise<I
       cover,
     };
   } finally {
-    await doc.cleanup();
+    await task.destroy().catch(console.warn);
   }
 }

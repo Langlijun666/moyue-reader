@@ -46,3 +46,30 @@ pub fn check_order(source: &str) -> &'static [Source] {
         _ => &[Source::Mirror, Source::Github],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_edition_checks_independently_hosted_installers() {
+        assert!(check_order("auto") == [Source::Mirror, Source::Github]);
+        assert!(check_order("mirror") == [Source::Mirror]);
+        assert!(check_order("github") == [Source::Github]);
+        for (online, edition, installer, config) in [
+            (false, "local", "Moyue", include_str!("../tauri.conf.json")),
+            (true, "online", "Moyue.Online", include_str!("../tauri.online.conf.json")),
+        ] {
+            let config: serde_json::Value = serde_json::from_str(config).unwrap();
+            let endpoints = config["plugins"]["updater"]["endpoints"].as_array().unwrap();
+            assert_eq!(endpoints[0], Source::Mirror.endpoint(online));
+            assert_eq!(endpoints[1], Source::Github.endpoint(online));
+            let github = Source::Github.installer(online, "0.34.8").unwrap();
+            let mirror = Source::Mirror.installer(online, "0.34.8").unwrap();
+            assert!(github.starts_with("https://github.com/"));
+            assert!(github.ends_with(&format!("/{edition}-v0.34.8/{installer}_0.34.8_x64-setup.exe")));
+            assert!(mirror.starts_with("https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/"));
+            assert!(mirror.ends_with(&format!("/{installer}_0.34.8_x64-setup.exe")));
+        }
+    }
+}

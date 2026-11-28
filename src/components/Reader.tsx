@@ -56,7 +56,6 @@ interface ReaderProps {
   onSettingsChange: (patch: Partial<ReaderSettings>) => void;
   onChangeCover: () => void;
   sidebarHidden: boolean;
-  showSidebarToggle: boolean;
   onToggleSidebar: () => void;
   onOpenMusic: () => void;
   onToggleTheme: () => void;
@@ -103,7 +102,6 @@ export function Reader({
   onSettingsChange,
   onChangeCover,
   sidebarHidden,
-  showSidebarToggle,
   onToggleSidebar,
   onOpenMusic,
   onToggleTheme,
@@ -1783,16 +1781,14 @@ export function Reader({
         <button className="icon-button icon-button--quiet" onClick={returnToShelf} aria-label="回到书架">
           <Icon name="arrow-left" size={20} />
         </button>
-        {showSidebarToggle ? (
-          <button
-            className={`icon-button icon-button--quiet desktop-only ${sidebarHidden ? "icon-button--active" : ""}`}
-            onClick={onToggleSidebar}
-            aria-label={sidebarHidden ? "显示书架" : "隐藏书架"}
-            title={sidebarHidden ? "显示书架 (Ctrl+B)" : "隐藏书架 (Ctrl+B)"}
-          >
-            <Icon name="sidebar" size={19} />
-          </button>
-        ) : null}
+        <button
+          className={`icon-button icon-button--quiet desktop-only ${sidebarHidden ? "icon-button--active" : ""}`}
+          onClick={onToggleSidebar}
+          aria-label={sidebarHidden ? "显示书架" : "隐藏书架"}
+          title={sidebarHidden ? "显示书架 (Ctrl+B)" : "隐藏书架 (Ctrl+B)"}
+        >
+          <Icon name="sidebar" size={19} />
+        </button>
         <div className="reader__identity">
           <span className="reader__title">{meta.title}</span>
           <span className="reader__author">{meta.author}</span>

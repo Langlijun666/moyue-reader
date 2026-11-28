@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { BookMeta, Progress } from "../types";
 import { Icon } from "./Icons";
 import { formatBytes } from "../lib/format";
-
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+import { openPdf } from "../lib/pdf";
 
 interface PdfReaderProps {
   meta: BookMeta;
@@ -72,9 +70,10 @@ async function resolveOutline(
 }
 
 export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: PdfReaderProps) {
-  const canvasRefs = [useRef<HTMLCanvasElement>(null), useRef<HTMLCanvasElement>(null)];
-  const renderTasksRef = useRef<{ cancel: () => void }[]>([]);
-  const docRef = useRef<PDFDocumentProxy | null>(null);
+  const firstCanvas = useRef<HTMLCanvasElement>(null);
+  const secondCanvas = useRef<HTMLCanvasElement>(null);
+  const [loaded, setLoaded] = useState<{ data: ArrayBuffer; doc: PDFDocumentProxy } | null>(null);
+  const doc = loaded?.data === data ? loaded.doc : null;
   const [page, setPage] = useState(() => pageFromProgress(initialProgress));
   const [pageCount, setPageCount] = useState(0);
   const [scale, setScale] = useState(1.2);
@@ -101,11 +100,18 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
 
   useEffect(() => {
     let cancelled = false;
-    const task = pdfjs.getDocument({ data: data.slice(0) });
+    setLoading(true);
+    setPageCount(0);
+    setToc([]);
+    setSearching(false);
+    setSearchResults([]);
+    setHighlights({});
+    setError(null);
+    const task = openPdf(data);
     void task.promise
       .then((doc) => {
         if (cancelled) return;
-        docRef.current = doc;
+        setLoaded({ data, doc });
         setPageCount(doc.numPages);
         setPage((value) => Math.min(Math.max(1, value), doc.numPages));
         setLoading(false);
@@ -130,75 +136,82 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
       });
     return () => {
       cancelled = true;
-      renderTasksRef.current.forEach((renderTask) => renderTask.cancel());
-      void docRef.current?.cleanup();
-      void task.destroy();
-      docRef.current = null;
+      searchRunRef.current += 1;
+      searchCacheRef.current.clear();
+      void task.destroy().catch(console.warn);
     };
   }, [data]);
 
-  const renderPages = useCallback(async () => {
-    const doc = docRef.current;
+  useLayoutEffect(() => {
     if (!doc || loading) return;
-    renderTasksRef.current.forEach((renderTask) => renderTask.cancel());
-    renderTasksRef.current = [];
+    setError(null);
+    let active = true;
+    let pending: { cancel: () => void } | undefined;
+    const canvases = [firstCanvas.current, secondCanvas.current];
     const visible = spread ? [page, page + 1].filter((value) => value <= pageCount) : [page];
-    try {
-      for (let index = 0; index < visible.length; index += 1) {
-        const canvas = canvasRefs[index].current;
-        if (!canvas) continue;
-        const rendered = await doc.getPage(visible[index]);
-        const viewport = rendered.getViewport({ scale });
-        const ratio = window.devicePixelRatio || 1;
-        canvas.width = Math.floor(viewport.width * ratio);
-        canvas.height = Math.floor(viewport.height * ratio);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-        const context = canvas.getContext("2d");
-        if (!context) continue;
-        context.setTransform(ratio, 0, 0, ratio, 0, 0);
-        const task = rendered.render({ canvasContext: context, canvas, viewport });
-        renderTasksRef.current.push(task);
-        await task.promise;
-        const boxes: HighlightBox[] = [];
-        const query = highlightQuery.trim().toLowerCase();
-        if (query) {
-          const content = await rendered.getTextContent();
-          for (const raw of content.items) {
-            const item = raw as { str?: string; transform?: number[]; width?: number; height?: number };
-            if (!item.str || !item.str.toLowerCase().includes(query)) continue;
-            const transform = pdfjs.Util.transform(
-              viewport.transform,
-              (item.transform ?? [1, 0, 0, 1, 0, 0]) as [number, number, number, number, number, number],
-            );
-            const height = Math.max(8, Math.hypot(transform[2], transform[3]) || 12);
-            boxes.push({
-              left: transform[4],
-              top: transform[5] - height,
-              width: Math.max(8, (item.width ?? 0) * scale),
-              height,
-            });
+    const renderPages = async () => {
+      try {
+        for (let index = 0; index < visible.length; index += 1) {
+          const canvas = canvases[index];
+          if (!canvas) continue;
+          const rendered = await doc.getPage(visible[index]);
+          if (!active) return;
+          const viewport = rendered.getViewport({ scale });
+          const ratio = window.devicePixelRatio || 1;
+          canvas.width = Math.floor(viewport.width * ratio);
+          canvas.height = Math.floor(viewport.height * ratio);
+          canvas.style.width = `${viewport.width}px`;
+          canvas.style.height = `${viewport.height}px`;
+          const context = canvas.getContext("2d");
+          if (!context) continue;
+          context.setTransform(ratio, 0, 0, ratio, 0, 0);
+          const task = rendered.render({ canvasContext: context, canvas, viewport });
+          pending = task;
+          await task.promise;
+          pending = undefined;
+          if (!active) return;
+          const boxes: HighlightBox[] = [];
+          const query = highlightQuery.trim().toLowerCase();
+          if (query) {
+            const content = await rendered.getTextContent();
+            if (!active) return;
+            for (const raw of content.items) {
+              const item = raw as { str?: string; transform?: number[]; width?: number; height?: number };
+              if (!item.str || !item.str.toLowerCase().includes(query)) continue;
+              const transform = pdfjs.Util.transform(
+                viewport.transform,
+                (item.transform ?? [1, 0, 0, 1, 0, 0]) as [number, number, number, number, number, number],
+              );
+              const height = Math.max(8, Math.hypot(transform[2], transform[3]) || 12);
+              boxes.push({
+                left: transform[4],
+                top: transform[5] - height,
+                width: Math.max(8, (item.width ?? 0) * scale),
+                height,
+              });
+            }
           }
+          setHighlights((current) => ({ ...current, [visible[index]]: boxes }));
         }
-        setHighlights((current) => ({ ...current, [visible[index]]: boxes }));
+        const lastPage = Math.min(pageCount, page + (spread ? 1 : 0));
+        onProgress({
+          cfi: `pdf:${page}`,
+          percent: pageCount > 0 ? page / pageCount : 0,
+          chapter: spread && lastPage > page ? `第 ${page}–${lastPage} 页` : `第 ${page} 页`,
+          updatedAt: Date.now(),
+        });
+      } catch (renderError) {
+        if (active && (renderError as { name?: string })?.name !== "RenderingCancelledException") {
+          setError("这一页渲染失败");
+        }
       }
-      const lastPage = Math.min(pageCount, page + (spread ? 1 : 0));
-      onProgress({
-        cfi: `pdf:${page}`,
-        percent: pageCount > 0 ? page / pageCount : 0,
-        chapter: spread && lastPage > page ? `第 ${page}–${lastPage} 页` : `第 ${page} 页`,
-        updatedAt: Date.now(),
-      });
-    } catch (renderError) {
-      if ((renderError as { name?: string })?.name !== "RenderingCancelledException") {
-        setError("这一页渲染失败");
-      }
-    }
-  }, [highlightQuery, loading, onProgress, page, pageCount, scale, spread]);
-
-  useEffect(() => {
+    };
     void renderPages();
-  }, [renderPages]);
+    return () => {
+      active = false;
+      pending?.cancel();
+    };
+  }, [doc, highlightQuery, loading, onProgress, page, pageCount, scale, spread]);
 
   useEffect(() => {
     try {
@@ -237,7 +250,6 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
   };
 
   const searchPdf = async () => {
-    const doc = docRef.current;
     const query = searchQuery.trim();
     if (!doc || !query || searching) return;
     const cached = searchCacheRef.current.get(query.toLowerCase());
@@ -425,7 +437,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
         {error ? <div className="pdf-reader__hint pdf-reader__hint--error">{error}</div> : null}
         <div className="pdf-reader__pages">
           <div className="pdf-reader__page">
-            <canvas ref={canvasRefs[0]} className="pdf-reader__canvas" />
+            <canvas ref={firstCanvas} className="pdf-reader__canvas" />
             {(highlights[page] ?? []).map((box, index) => (
               <span
                 key={index}
@@ -441,7 +453,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
           </div>
           {spread ? (
             <div className="pdf-reader__page">
-              <canvas ref={canvasRefs[1]} className="pdf-reader__canvas" />
+              <canvas ref={secondCanvas} className="pdf-reader__canvas" />
               {(highlights[page + 1] ?? []).map((box, index) => (
                 <span
                   key={index}

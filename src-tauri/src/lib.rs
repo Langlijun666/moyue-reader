@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::panic;
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -156,6 +157,8 @@ struct NeuralProgress {
     message: String,
 }
 
+static NEURAL_SYNTHESIS: Mutex<()> = Mutex::new(());
+
 #[tauri::command]
 fn neural_status(app: tauri::AppHandle) -> Result<NeuralStatus, String> {
     let folder = neural_folder(&app)?;
@@ -183,14 +186,18 @@ async fn download_neural(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn remove_neural(app: tauri::AppHandle) -> Result<(), String> {
-    let folder = neural_folder(&app)?;
-    fs::remove_dir_all(&folder).map_err(|error| format!("无法删除离线语音：{error}"))?;
-    Ok(())
+async fn remove_neural(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _worker = NEURAL_SYNTHESIS.lock().map_err(|error| error.to_string())?;
+        let folder = neural_folder(&app)?;
+        fs::remove_dir_all(folder).map_err(|error| format!("无法删除离线语音：{error}"))
+    })
+    .await
+    .map_err(|error| format!("删除离线语音任务失败：{error}"))?
 }
 
 #[tauri::command]
-fn sherpa_speak(app: tauri::AppHandle, text: String, speed: f64) -> Result<String, String> {
+async fn sherpa_speak(app: tauri::AppHandle, text: String, speed: f64) -> Result<String, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err("没有可朗读的文字".to_string());
@@ -199,7 +206,14 @@ fn sherpa_speak(app: tauri::AppHandle, text: String, speed: f64) -> Result<Strin
         return Err("朗读文本过长".to_string());
     }
 
-    let folder = neural_folder(&app)?;
+    tauri::async_runtime::spawn_blocking(move || synthesize_neural(&app, text.trim(), speed))
+        .await
+        .map_err(|error| format!("离线语音任务失败：{error}"))?
+}
+
+fn synthesize_neural(app: &tauri::AppHandle, text: &str, speed: f64) -> Result<String, String> {
+    let _worker = NEURAL_SYNTHESIS.try_lock().map_err(|_| "离线语音正在合成，请稍后重试".to_string())?;
+    let folder = neural_folder(app)?;
     let engine = neural_engine_path(&folder);
     let model = neural_model_path(&folder);
     if !engine.exists() || !model.exists() {
@@ -233,7 +247,7 @@ fn sherpa_speak(app: tauri::AppHandle, text: String, speed: f64) -> Result<Strin
         .arg("--num-threads=4")
         .arg(format!("--speed={}", speed.clamp(0.5, 2.0)))
         .arg(format!("--output-filename={}", output.to_string_lossy()))
-        .arg(trimmed);
+        .arg(text);
     #[cfg(target_os = "windows")]
     command.creation_flags(CREATE_NO_WINDOW);
     let result = command

@@ -2,6 +2,7 @@
   "productName": "Moyue Online",
   "identifier": "com.moyue.reader.online",
   "build": {
+    "beforeDevCommand": "npm run dev:online",
     "beforeBuildCommand": "npm run build:online"
   },
   "plugins": {

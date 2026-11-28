@@ -81,7 +81,6 @@ export default function App() {
   const [backgroundUrl, setBackgroundUrl] = useState<string | null>(null);
   const updater = useUpdater();
   const updateCheckedRef = useRef(false);
-  const fullShelf = false;
   const [progressMap, setProgressMap] = useState<Record<string, Progress>>(loadProgressMap);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -391,7 +390,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!active || fullShelf) return;
+      if (!active) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
         event.preventDefault();
         setSidebarHidden((hidden) => !hidden);
@@ -399,7 +398,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, fullShelf]);
+  }, [active]);
 
   const sortedLibrary = useMemo(
     () => [...library].sort((a, b) => compareBooks(a, b, sortBy)),
@@ -1226,7 +1225,7 @@ export default function App() {
 
   return (
     <div
-      className={`app ${active && sidebarHidden && !fullShelf ? "app--sidebar-hidden" : ""} ${fullShelf ? "app--full-shelf" : ""} ${backgroundUrl ? "app--background-image" : ""}`}
+      className={`app ${active && sidebarHidden ? "app--sidebar-hidden" : ""} ${backgroundUrl ? "app--background-image" : ""}`}
       data-theme={settings.theme}
       style={appThemeStyle(settings, backgroundUrl)}
       onDragEnter={(event) => {
@@ -1302,8 +1301,7 @@ export default function App() {
             onProgress={handleProgress}
             onSettingsChange={updateSettings}
             onChangeCover={() => requestCoverChange(active)}
-            sidebarHidden={fullShelf ? true : sidebarHidden}
-            showSidebarToggle={!fullShelf}
+            sidebarHidden={sidebarHidden}
             onToggleSidebar={() => setSidebarHidden((hidden) => !hidden)}
             onOpenMusic={() => setMusicOpen(true)}
             onToggleTheme={toggleTheme}

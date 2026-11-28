@@ -1914,6 +1914,7 @@ name = "moyue"
 version = "0.33.3"
 dependencies = [
  "base64 0.22.1",
+ "http",
  "regex",
  "reqwest 0.12.28",
  "roxmltree",
@@ -1925,6 +1926,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "tokio",
  "zip",
 ]
 

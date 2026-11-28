@@ -4,6 +4,8 @@
 
 推送 `local-v*` 或 `online-v*` 标签后，Release 工作流会分别发布 Local 或 Online Windows 安装包。也可以从 GitHub Actions 手动运行 Release，填写对应的 `edition` 和 `version`。
 
+Release 先运行 CI 回归检查。两版前端与原生检查全部通过后才会开始打包和上传。
+
 1. 构建 Windows NSIS 安装包
 2. 上传 GitHub Release
 3. 更新 GitHub 的发行版专用清单，安装包指向对应的 GitHub Release
@@ -43,7 +45,7 @@ TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 先更新 `CHANGELOG.md`、README 下载链接和 `versions/` 下对应的版本记录。将发布提交同步到 `main`，再从该提交创建标签。工作流使用标签中的版本号同步安装包版本。
 
 ```powershell
-$version = "0.34.8"
+$version = "0.34.9"
 git tag "local-v$version"
 git tag "online-v$version"
 git push --atomic origin "local-v$version" "online-v$version"

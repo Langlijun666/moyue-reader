@@ -10,18 +10,19 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.8](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.8) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.8_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.8](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.8) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.8_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.9](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.9) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.9_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.9](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.9) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.9_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
 
-### Windows 0.34.8 更新
+### Windows 0.34.9 更新
 
-- **Online 书城**：公版书和轻小说 EPUB 可独立下载和取消。切换书源或返回书架后，正在进行的任务会继续。
-- **导入反馈**：入库后显示实际结果。轻小说部分分卷入库失败时，可以单独重试这些文件。
-- **应用内更新**：Local 和 Online 各有独立的 GitHub 与 OSS 更新清单。自动模式优先尝试国内镜像，需要时切换到 GitHub，同版本更新包仍须通过签名校验。
+- **PDF 阅读**　快速翻页或缩放时，旧页面的渲染结果不会覆盖当前位置。关闭 PDF 后释放加载任务。
+- **离线自然语音**　修复换章、重启朗读或变速后复用旧音频的问题。语音合成在后台执行。
+- **触屏 Windows**　小屏触控电脑继续使用 Windows 功能，包括应用内更新。
+- **发布验证**　Local 和 Online 安装包发布前须通过两版构建和回归测试，覆盖书库恢复、阅读位置和下载任务等关键流程。
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -153,7 +154,7 @@ Android 版源码和发布已拆到独立仓库：[moyue-android](https://github
 ### Windows（主要支持平台）
 
 - Node.js 22.13+（22.x）或 24+
-- Rust stable
+- Rust 1.90+（推荐 stable）
 - Visual Studio C++ Build Tools，勾选「使用 C++ 的桌面开发」
 - WebView2 Runtime（Windows 10/11 通常已预装）
 
@@ -168,6 +169,10 @@ Android 版源码和发布已拆到独立仓库：[moyue-android](https://github
 npm ci
 npm run tauri:dev
 ```
+
+Online 版使用 `npm run tauri:dev:online`，会启动带书城的前端并使用独立的应用标识。
+
+在 Windows 上可用 Edge 或 Chrome 运行 `npm test`。测试会构建两版前端，并在临时目录和独立浏览器上下文中运行本地夹具。可通过 `MOYUE_TEST_BROWSER` 指定 Chromium 可执行文件。Rust 回归测试可在 `npm run build` 后运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --test regressions`。
 
 只构建前端：
 

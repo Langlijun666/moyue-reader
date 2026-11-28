@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { NeuralChunks } from "../lib/neuralChunks";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatBytes } from "../lib/format";
@@ -132,10 +133,12 @@ export function TtsPlayer({
   const voiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const neuralStatusRef = useRef<NeuralStatus | null>(null);
   const neuralAudioRef = useRef<HTMLAudioElement>(null);
-  const neuralCacheRef = useRef<Map<number, string>>(new Map());  const neuralPromisesRef = useRef<Map<number, Promise<string>>>(new Map());
+  const [neuralChunks] = useState(() => new NeuralChunks((text, speed) =>
+    invoke<string>("sherpa_speak", { text, speed })));
   const neuralIndexRef = useRef(0);
   const chunkIndexRef = useRef(0);
   const neuralRunRef = useRef(0);
+  const neuralAttemptRef = useRef(0);
   const loadCurrentRef = useRef(loadCurrentChapter);
   const loadNextRef = useRef(loadNextChapter);
   const onSentenceRef = useRef(onSentence);
@@ -290,11 +293,12 @@ export function TtsPlayer({
   useEffect(() => {
     return () => {
       runIdRef.current += 1;
+      neuralChunks.reset();
       if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
       window.speechSynthesis?.cancel();
       onStopRef.current();
     };
-  }, []);
+  }, [neuralChunks]);
 
   const stop = () => {
     runIdRef.current += 1;
@@ -321,10 +325,10 @@ export function TtsPlayer({
   stopRef.current = stop;
 
   const clearNeuralCache = () => {
-    neuralCacheRef.current.clear();
-    neuralPromisesRef.current.clear();
+    neuralChunks.reset();
     neuralIndexRef.current = 0;
     neuralRunRef.current = 0;
+    neuralAttemptRef.current += 1;
     const audio = neuralAudioRef.current;
     if (audio) {
       audio.pause();
@@ -333,25 +337,9 @@ export function TtsPlayer({
     }
   };
 
-  const ensureNeuralChunk = (index: number): Promise<string> => {
-    const cached = neuralCacheRef.current.get(index);
-    if (cached) return Promise.resolve(cached);
-    const pending = neuralPromisesRef.current.get(index);
-    if (pending) return pending;
-    const chunk = chunksRef.current[index];
-    if (!chunk) return Promise.reject(new Error("朗读片段不存在"));
+  const neuralSpeed = () => {
     const styleConfig = styles.find((item) => item.id === styleRef.current) ?? styles[1];
-    const speed = Math.min(2, Math.max(0.5, rateRef.current * styleConfig.rate));
-    const promise = invoke<string>("sherpa_speak", { text: chunk.text, speed })
-      .then((path) => {
-        neuralCacheRef.current.set(index, path);
-        return path;
-      })
-      .finally(() => {
-        neuralPromisesRef.current.delete(index);
-      });
-    neuralPromisesRef.current.set(index, promise);
-    return promise;
+    return Math.min(2, Math.max(0.5, rateRef.current * styleConfig.rate));
   };
 
   const playNeuralChunk = async (index: number, runId: number) => {
@@ -371,6 +359,11 @@ export function TtsPlayer({
       return;
     }
 
+    const attempt = ++neuralAttemptRef.current;
+    const ownsPlayback = () => runId === runIdRef.current && attempt === neuralAttemptRef.current;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
     neuralIndexRef.current = index;
     neuralRunRef.current = runId;
     setChunkIndex(index);
@@ -379,17 +372,23 @@ export function TtsPlayer({
     onSentenceRef.current(chapter, chunk.start, chunk.text.length);
     try {
       setStatus("loading");
-      const path = await ensureNeuralChunk(index);
-      if (runId !== runIdRef.current) return;
+      let speed = neuralSpeed();
+      let path = await neuralChunks.get(index, chunk.text, speed);
+      while (ownsPlayback() && speed !== neuralSpeed()) {
+        speed = neuralSpeed();
+        path = await neuralChunks.get(index, chunk.text, speed);
+      }
+      if (!ownsPlayback()) return;
       audio.src = convertFileSrc(path);
       audio.volume = fadeVolumeRef.current;
       setStatus("playing");
       await audio.play();
-      if (runId === runIdRef.current) {
-        void ensureNeuralChunk(index + 1).catch(() => undefined);
+      const next = chunks[index + 1];
+      if (ownsPlayback() && next) {
+        void neuralChunks.get(index + 1, next.text, neuralSpeed()).catch(() => undefined);
       }
     } catch (playError) {
-      if (runId !== runIdRef.current) return;
+      if (!ownsPlayback()) return;
       setError(
         typeof playError === "string"
           ? playError
@@ -403,7 +402,7 @@ export function TtsPlayer({
 
   const handleNeuralEnded = () => {
     const runId = neuralRunRef.current;
-    if (runId !== runIdRef.current) return;
+    if (runId !== runIdRef.current || !neuralAudioRef.current?.ended) return;
     void playNeuralChunk(neuralIndexRef.current + 1, runId);
   };
 
@@ -488,8 +487,7 @@ export function TtsPlayer({
       return;
     }
     if (engineRef.current === "neural") {
-      neuralCacheRef.current.clear();
-      neuralPromisesRef.current.clear();
+      clearNeuralCache();
     }
     chapterRef.current = chapter;
     chunksRef.current = chunks;

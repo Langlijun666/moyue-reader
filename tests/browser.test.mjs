@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+import { build } from "vite";
+import { mockStore } from "./fixtures/store.mjs";
+
+const origin = "http://localhost:1420";
+const fixture = "/tests/fixtures/harness.html";
+const sample = await readFile("public/sample.epub");
+const { version: appVersion } = JSON.parse(await readFile("package.json", "utf8"));
+let browser, output;
+
+before(async () => {
+  const candidates = [
+    process.env.MOYUE_TEST_BROWSER,
+    chromium.executablePath(),
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    "/usr/bin/chromium",
+  ];
+  const executablePath = candidates.find((file) => file && existsSync(file));
+  assert.ok(executablePath, "Install Edge/Chromium or set MOYUE_TEST_BROWSER");
+  output = await mkdtemp(path.join(os.tmpdir(), "moyue-regression-"));
+  for (const mode of ["local", "online"]) {
+    await build({
+      mode: mode === "online" ? "online" : "production",
+      configLoader: "runner", logLevel: "error",
+      build: {
+        outDir: path.join(output, mode),
+        rolldownOptions: { input: mode === "local" ? ["index.html", fixture.slice(1)] : ["index.html"] },
+      },
+    });
+  }
+  browser = await chromium.launch({ executablePath, headless: true, args: ["--disable-background-networking"] });
+});
+
+after(async () => {
+  await browser?.close();
+  if (output) await rm(output, { recursive: true, force: true });
+});
+
+async function withPage(run, { mode = "local", files, context = {} } = {}) {
+  const page = await browser.newPage({ viewport: { width: 1300, height: 880 }, deviceScaleFactor: 1, ...context });
+  page.setDefaultTimeout(12_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript((version) => {
+    localStorage.setItem("moyue.lastSeenVersion.v1", version);
+    localStorage.setItem("moyue.update.autoCheck.v1", "0");
+    localStorage.setItem("moyue.backup.auto.v1", "0");
+  }, appVersion);
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname.startsWith("/mock-files/") && files) return files(route, url.pathname);
+    const root = path.join(output, mode);
+    const file = path.join(root, url.pathname === "/" ? "index.html" : url.pathname);
+    if (!file.startsWith(root + path.sep) || !existsSync(file)) return route.fulfill({ status: 404 });
+    return route.fulfill({ path: file });
+  });
+  try {
+    await run(page);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
+async function core(name) {
+  let result;
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    result = await page.evaluate(async (method) => window.regressions[method](), name);
+  });
+  return result;
+}
+
+test("IndexedDB reports an abort after request success and leaves no book", { timeout: 25_000 }, async () => {
+  assert.deepEqual(await core("transactionRollback"), [true, true, false]);
+});
+
+test("a failed restore rolls back the database and reading progress and can be retried", { timeout: 25_000 }, async () => {
+  assert.deepEqual(await core("backupRollback"), {
+    failed: [true, true, true, false, 0, false], books: 2, fonts: 1, progress: "new",
+  });
+});
+
+test("the app rolls back an interrupted restore at startup before opening the library", { timeout: 25_000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    await page.evaluate(() => window.regressions.prepareInterruptedRestore());
+    await page.goto(origin);
+    await page.getByRole("button", { name: "设置", exact: true }).waitFor();
+    const saved = await page.evaluate(() => localStorage.getItem("moyue.progress.v1"));
+    assert.deepEqual(JSON.parse(saved), { before: "original" });
+  });
+});
+
+test("EPUB volumes preserve chapters, resources and stable IDs and reject loss of a spine entry", { timeout: 25_000 }, async () => {
+  assert.deepEqual(await core("splitIdentity"), {
+    content: [
+      { chapters: ["one.xhtml", "two.xhtml"], includesResources: true },
+      { chapters: ["three.xhtml"], includesResources: true },
+    ],
+    rejectedSparse: true, keptAnchored: true, matched: "legacy-id", stable: true,
+  });
+});
+
+test("legacy TXT anchors still select the same words and preserve source lines in the body", { timeout: 25_000 }, async () => {
+  const result = await core("txtAnchor");
+  assert.ok(result.quote.length > 0);
+  assert.equal(result.newQuote, result.quote);
+  assert.equal(result.moved, true);
+  assert.equal(result.preservedSource, true);
+});
+
+test("a stopped speech session cannot replace the next session or reuse audio at another speed", { timeout: 25_000 }, async () => {
+  assert.deepEqual(await core("neuralSessions"), {
+    old: "old.wav", outdated: "cancelled", next: "new-1.wav", duplicate: true, faster: "new-1.5.wav",
+    calls: [["old", 1], ["new", 1], ["new", 1.5]],
+  });
+});
+
+test("a delayed PDF page cannot overwrite the new page, and loading tasks are destroyed", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    await page.evaluate(async () => { window.pdf = await window.regressions.mountDelayedPdf(); });
+    await page.waitForFunction(() => window.pdf.waiting());
+    await page.getByRole("button", { name: "下一页" }).click();
+    await page.getByRole("button", { name: "放大" }).click();
+    await page.waitForFunction(() => document.querySelector(".pdf-reader__canvas")?.style.width === "270px");
+    await page.evaluate(() => window.pdf.release());
+    await page.waitForFunction(() => window.pdf.delivered());
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    assert.equal(await page.locator(".pdf-reader__canvas").evaluate((canvas) => canvas.style.width), "270px");
+    const progress = await page.evaluate(() => window.pdf.progress());
+    assert.deepEqual([...new Set(progress)], ["pdf:2"]);
+    await page.evaluate(() => window.pdf.destroy());
+    await page.waitForFunction(() => window.pdf.destroyed() === 3);
+  });
+});
+
+test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layout", { timeout: 45_000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(origin);
+    await page.getByRole("button", { name: "设置", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "书城" }).count(), 0);
+    await page.locator('input[type=file][multiple]').setInputFiles({
+      name: "fixture.epub", mimeType: "application/epub+zip", buffer: sample,
+    });
+    await page.locator(".reader__title").filter({ hasText: "慢读的理由" }).waitFor();
+    await page.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))
+      .some(({ cfi }) => cfi.startsWith("epubcfi(")));
+    await page.getByRole("button", { name: "目录", exact: true }).click();
+    await page.getByRole("button", { name: "一间朝南的书房", exact: true }).click();
+    await page.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))
+      .some(({ chapter, cfi }) => chapter === "一间朝南的书房" && cfi.startsWith("epubcfi(")));
+    await page.reload();
+    await page.getByRole("button", { name: /慢读的理由/ }).first().click();
+    await page.locator(".reader__chapter-label").filter({ hasText: "一间朝南的书房" }).waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll(".reader iframe")].some((frame) => {
+      const frameBounds = frame.getBoundingClientRect();
+      const view = document.querySelector(".reader__viewport")?.getBoundingClientRect();
+      return frame.contentDocument?.querySelector("h1")?.textContent?.includes("一间朝南的书房") &&
+        frameBounds.height > 0 && (!view || (frameBounds.bottom > view.top && frameBounds.top < view.bottom));
+    }));
+    const initiallyHidden = await page.locator(".app").evaluate((app) => app.classList.contains("app--sidebar-hidden"));
+    await page.keyboard.press("Control+b");
+    await page.waitForFunction((hidden) =>
+      document.querySelector(".app").classList.contains("app--sidebar-hidden") !== hidden, initiallyHidden);
+  }, { context: { viewport: { width: 1250, height: 620 } } });
+});
+
+test("touch Windows stays desktop while Android uses its own behavior", { timeout: 25_000 }, async () => {
+  for (const [userAgent, expected] of [
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0", undefined],
+    ["Mozilla/5.0 (Linux; Android 14) Chrome/130.0.0.0 Mobile", "android"],
+  ]) {
+    await withPage(async (page) => {
+      await page.goto(origin);
+      await page.getByRole("button", { name: "设置", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.platform), expected);
+    }, { context: { userAgent, hasTouch: true, viewport: { width: 780, height: 650 }, screen: { width: 780, height: 650 } } });
+  }
+});
+
+test("Online keeps download jobs isolated and retries only volumes that failed to import", { timeout: 55_000 }, async () => {
+  let allowSecond = false;
+  const reads = [];
+  await withPage(async (page) => {
+    await page.addInitScript(mockStore);
+    await page.goto(origin);
+    const button = (name) => page.getByRole("button", { name, exact: typeof name === "string" });
+    const tab = (name) => page.getByRole("tab", { name, exact: true });
+    const message = (text) => page.getByText(text, { exact: typeof text === "string" }).waitFor();
+    await button("书城").click();
+    await tab("轻小说文库").click();
+    await button(/Wenku Fixture/).press("Enter");
+    await button("只放进书架").click();
+    await page.waitForFunction(() => window.storeJobs.starts.length === 1);
+    const wenku = await page.evaluate(() => window.storeJobs.starts[0]);
+    await page.evaluate((id) => window.storeJobs.emit(id, 20), wenku);
+    await message(/^20%/);
+    await button("关闭详情").click();
+    await button("返回书架").click();
+    await button("书城").click();
+    await tab("公版书").click();
+    await button("下载 EPUB →").click();
+    await page.waitForFunction(() => window.storeJobs.starts.length === 2);
+    const gutenberg = await page.evaluate(() => window.storeJobs.starts[1]);
+    assert.match(wenku, /^[a-f0-9]{32}$/);
+    assert.notEqual(wenku, gutenberg);
+    await button("取消下载").click();
+    await message("已取消下载");
+    await tab("轻小说文库").click();
+    await button(/Wenku Fixture/).click();
+    await page.evaluate((id) => window.storeJobs.emit(id, 99), gutenberg);
+    await message(/^20%/);
+    assert.deepEqual(await page.evaluate(() => window.storeJobs.cancelled), [gutenberg]);
+    await page.evaluate((id) => window.storeJobs.complete(id), wenku);
+    await message("入库 1 卷");
+    await message(/1 个文件未能入库/);
+    assert.deepEqual(reads, ["a.epub", "b.epub"]);
+    assert.deepEqual(await page.evaluate(() => window.storeJobs.finished), [gutenberg]);
+    allowSecond = true;
+    await button("重试未入库文件").click();
+    await message("入库 0 卷，已在书架 1 卷");
+    assert.deepEqual(reads, ["a.epub", "b.epub", "b.epub"]);
+    await page.waitForFunction(() => window.storeJobs.finished.length === 2);
+    assert.deepEqual(await page.evaluate(() => window.storeJobs.finished), [gutenberg, wenku]);
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 2);
+  }, { mode: "online", files: (route, pathname) => {
+    const name = pathname.split("/").at(-1);
+    reads.push(name);
+    if (name === "b.epub" && !allowSecond) return route.fulfill({ status: 404 });
+    return route.fulfill({ contentType: "application/epub+zip", body: sample });
+  } });
+});

@@ -129,3 +129,38 @@ pub async fn bytes(response: Response, limit: u64) -> Result<Vec<u8>, String> {
     }).await?;
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricts_each_store_to_its_download_routes() {
+        let allows = |store: Store, address: &str, resource| {
+            store.allows(&Url::parse(address).unwrap(), resource)
+        };
+        assert!(allows(Store::Gutenberg, "https://www.gutenberg.org/ebooks/11.epub3.images", Resource::Epub));
+        assert!(allows(Store::Wenku8, "https://opds.wol.moe/zh_CN/epub/book.epub", Resource::Epub));
+        assert!(allows(Store::Sudugu, "https://www.sudugu.cc/modules/article/packdown.php", Resource::Segment));
+        assert!(!allows(Store::Gutenberg, "https://opds.wol.moe/zh_CN/epub/book.epub", Resource::Epub));
+        assert!(!allows(Store::Sudugu, "https://www.sudugu.cc/catalog", Resource::Segment));
+        assert!(!allows(Store::Gutenberg, "http://www.gutenberg.org/ebooks/11.epub3.images", Resource::Epub));
+    }
+
+    #[test]
+    fn response_size_is_checked_before_writing_to_the_consumer() {
+        let response = Response::from(http::Response::new("abcdef"));
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            let mut consumed = 0;
+            let result = stream(response, 4, |chunk, _, _| {
+                consumed += chunk.len();
+                Ok(())
+            }).await;
+            assert!(result.is_err());
+            assert_eq!(consumed, 0);
+            let exact = Response::from(http::Response::new("abcd"));
+            assert_eq!(bytes(exact, 4).await.unwrap(), b"abcd");
+        });
+    }
+}

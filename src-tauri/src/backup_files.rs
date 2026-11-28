@@ -61,3 +61,40 @@ fn prune_backups(folder: &Path, newest: &Path, keep: usize) {
         let _ = fs::remove_file(path);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_newest_eight_across_backup_kinds() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = Scratch(std::env::temp_dir().join(format!("moyue-backup-test-{}-{timestamp}", std::process::id())));
+        fs::create_dir(&dir.0).unwrap();
+        for index in 1..=8 {
+            let kind = ["manual", "auto", "pre-restore"][index % 3];
+            fs::write(dir.0.join(format!("moyue-{kind}-{index}.zip")), b"legacy").unwrap();
+        }
+        let unrelated = dir.0.join("other.zip");
+        fs::write(&unrelated, b"other").unwrap();
+
+        let first = write_backup_file(&dir.0, "auto", b"latest auto").unwrap();
+        let second = write_backup_file(&dir.0, "manual", b"latest manual").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), b"latest auto");
+        assert_eq!(fs::read(second).unwrap(), b"latest manual");
+        assert!(!dir.0.join("moyue-auto-1.zip").exists());
+        assert!(!dir.0.join("moyue-pre-restore-2.zip").exists());
+        assert!(dir.0.join("moyue-manual-3.zip").exists());
+        assert!(unrelated.is_file());
+        let count = fs::read_dir(&dir.0).unwrap().map(Result::unwrap).count();
+        assert_eq!(count, 9);
+    }
+}

@@ -3,16 +3,21 @@
   "private": true,
   "version": "0.33.3",
   "type": "module",
+  "engines": {
+    "node": "^22.13.0 || >=24"
+  },
   "description": "墨阅 · 一个安静的桌面 EPUB / TXT 阅读器",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "test": "tsc --noEmit && node --experimental-vm-modules --test tests/*.test.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "build:online": "tsc --noEmit && vite build --mode online",
     "dev:online": "vite --mode online",
+    "tauri:dev:online": "tauri dev --config src-tauri/tauri.online.conf.json",
     "tauri:build:online": "tauri build --config src-tauri/tauri.online.conf.json --bundles nsis",
     "android:build": "node scripts/build-android.mjs --apk --debug -t aarch64"
   },
