@@ -1,6 +1,7 @@
 use regex::Regex;
 use roxmltree::Document;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -16,6 +17,16 @@ const VOLUME_NAV: &str = "EPUB/moyue-volume-nav.xhtml";
 pub struct SplitVolumeInfo {
     pub name: String,
     pub path: String,
+    pub identity: VolumeIdentity,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeIdentity {
+    source_key: String,
+    group_id: String,
+    group_title: String,
+    volume_index: usize,
 }
 
 struct ManifestItem {
@@ -447,7 +458,13 @@ pub fn split_epub(
         .and_then(|value| value.to_str())
         .unwrap_or("wenku8")
         .to_string();
+    let mut source = File::open(input).map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut source, &mut hasher).map_err(|error| error.to_string())?;
+    let digest = hasher.finalize();
+    let group_id = format!("split-{:032x}", u128::from_be_bytes(digest[..16].try_into().unwrap()));
     let mut volumes = Vec::new();
+    let mut start = 0;
     for (index, chapters) in groups.iter().enumerate() {
         let assets = collect_assets(&mut archive, chapters)?;
         let volume_title = format!(
@@ -555,7 +572,14 @@ pub fn split_epub(
         volumes.push(SplitVolumeInfo {
             name: volume_name,
             path: target_text,
+            identity: VolumeIdentity {
+                source_key: format!("{group_id}-{start}-{}", chapters.len()),
+                group_id: group_id.clone(),
+                group_title: base_title.clone(),
+                volume_index: index + 1,
+            },
         });
+        start += chapters.len();
     }
     Ok(volumes)
 }

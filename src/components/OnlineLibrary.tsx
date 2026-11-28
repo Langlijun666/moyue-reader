@@ -3,11 +3,12 @@ import { Icon } from "./Icons";
 import { GutenbergStore } from "./GutenbergStore";
 import { BookStore } from "./BookStore";
 import { Wenku8Store } from "./Wenku8Store";
+import type { VolumeIdentity } from "../types";
 
 interface OnlineLibraryProps {
   open: boolean;
   onClose: () => void;
-  onImport: (file: File, open?: boolean, coverUrl?: string) => Promise<void>;
+  onImport: (file: File, open?: boolean, coverUrl?: string, volume?: VolumeIdentity) => Promise<void>;
 }
 
 type StoreSource = "online" | "gutenberg" | "wenku8";
@@ -50,7 +51,7 @@ export function OnlineLibrary({ open, onClose, onImport }: OnlineLibraryProps) {
       ) : source === "gutenberg" ? (
         <GutenbergStore onImport={onImport} />
       ) : (
-        <Wenku8Store onImport={onImport} />
+        <Wenku8Store onImport={(file, open, volume) => onImport(file, open, undefined, volume)} />
       )}
     </section>
   );

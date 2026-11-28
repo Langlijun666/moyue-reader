@@ -7,6 +7,21 @@ interface TxtChapter {
   paragraphs: string[];
 }
 
+interface TxtLine {
+  index: number;
+  text: string;
+}
+
+interface SourceChapter {
+  title: string;
+  heading?: TxtLine;
+  paragraphs: TxtLine[];
+}
+
+export const TXT_LAYOUT = 3;
+type TxtLayout = 1 | 2 | typeof TXT_LAYOUT;
+const LEGACY_HEADING =
+  /^(?:第[0-9０-９一二三四五六七八九十百千万零〇两]+[章回节卷部篇].{0,40}|(?:楔子|序章|序言|前言|引子|尾声|后记|番外).{0,30}|Chapter\s+\d+.{0,40})$/i;
 const CHAPTER_HEADING =
   /^(?:第[0-9０-９一二三四五六七八九十百千万零〇两]+[章回节卷部篇幕].{0,40}|(?:楔子|序章|序言|前言|引子|尾声|后记|番外|外传|插图|插画|彩页|人物介绍|角色介绍|幕间|落幕|终幕|序幕)(?:[\s:：].{0,40}|$)|[0-9０-９一二三四五六七八九十百千万零〇两]+幕|【[^】]{1,40}】|\[[^\]]{1,40}\]|Chapter\s+\d+.{0,40}|Prologue|Epilogue)$/i;
 
@@ -53,8 +68,10 @@ export async function txtToEpub(
   title: string,
   author: string,
   bookId: string,
+  layout: TxtLayout = TXT_LAYOUT,
 ): Promise<ArrayBuffer> {
-  const chapters = buildChapters(text, title);
+  const chapters = parseSourceChapters(text, title, layout);
+  if (!chapters.length) throw new Error("TXT 文件没有可阅读的正文");
   const zip = new JSZip();
   const modified = new Date().toISOString();
 
@@ -134,7 +151,7 @@ ${navPoints}
     const id = `chapter-${index + 1}`;
     manifestItems.push(`<item id="${id}" href="${id}.xhtml" media-type="application/xhtml+xml"/>`);
     spineItems.push(`    <itemref idref="${id}"/>`);
-    zip.file(`OEBPS/${id}.xhtml`, chapterXhtml(chapter.title, chapter.paragraphs));
+    zip.file(`OEBPS/${id}.xhtml`, renderTxtChapter(chapter));
   });
 
   zip.file(
@@ -208,74 +225,67 @@ export function decodeTxt(data: ArrayBuffer): string {
 }
 
 export function parseTxtChapters(text: string, bookTitle?: string): TxtChapter[] {
-  const lines = stripLeadingTitle(
-    text
-      .replace(/\r\n?/g, "\n")
-      .split("\n")
-      .map((line) => line.replace(/\u0000/g, "").trim())
-      .filter((line) => !isMetadataLine(line)),
-    bookTitle,
-  );
+  return parseSourceChapters(text, bookTitle).map(({ title, paragraphs }) => ({
+    title, paragraphs: paragraphs.map((line) => line.text),
+  }));
+}
 
-  const headings: { index: number; title: string }[] = [];
+export function parseSourceChapters(text: string, bookTitle?: string, layout: TxtLayout = TXT_LAYOUT): SourceChapter[] {
+  let inHeader = true;
+  const lines = text.replace(/\r\n?/g, "\n").split("\n")
+    .map((line, index) => ({ index, text: line.replace(/\u0000/g, "").trim() }))
+    .filter((line) => {
+      if ((layout < TXT_LAYOUT || inHeader) && isMetadataLine(line.text)) return false;
+      if (line.text && line.text.replace(/^《|》$/g, "").trim() !== bookTitle?.trim()) inHeader = false;
+      return true;
+    });
+  const first = lines.findIndex((line) => line.text);
+  if (bookTitle && first >= 0 && lines[first].text.replace(/^《|》$/g, "").trim() === bookTitle.trim()) {
+    lines.splice(first, 1);
+  }
+
+  const headings: number[] = [];
   lines.forEach((line, index) => {
-    if (isHeadingLine(line)) headings.push({ index, title: cleanInline(line) });
+    if (isHeadingLine(line.text, layout)) headings.push(index);
   });
 
   if (headings.length === 0) {
-    return chunkParagraphs(lines.filter(Boolean));
+    return chunkParagraphs(lines.filter((line) => line.text));
   }
 
-  const chapters: TxtChapter[] = [];
-  const intro = lines.slice(0, headings[0].index).filter(Boolean);
+  const chapters: SourceChapter[] = [];
+  const intro = lines.slice(0, headings[0]).filter((line) => line.text);
   if (intro.length > 0) chapters.push({ title: "前言", paragraphs: intro });
 
   headings.forEach((heading, index) => {
-    const end = headings[index + 1]?.index ?? lines.length;
-    const paragraphs = lines.slice(heading.index + 1, end).filter(Boolean);
+    const end = headings[index + 1] ?? lines.length;
+    const paragraphs = lines.slice(heading + 1, end).filter((line) => line.text);
     if (paragraphs.length > 0) {
-      chapters.push({ title: heading.title, paragraphs });
+      chapters.push({ title: cleanInline(lines[heading].text), heading: lines[heading], paragraphs });
     }
   });
 
   if (chapters.length === 0) {
-    return chunkParagraphs(lines.filter(Boolean));
+    return chunkParagraphs(lines.filter((line) => line.text));
   }
 
   return chapters.flatMap(splitLongChapter);
 }
 
-function buildChapters(text: string, title: string): TxtChapter[] {
-  const chapters = parseTxtChapters(text, title);
-  if (chapters.length === 0) throw new Error("TXT 文件没有可阅读的正文");
-  return chapters;
-}
-
-function stripLeadingTitle(lines: string[], title: string | undefined): string[] {
-  if (!title) return lines;
-  const firstIndex = lines.findIndex(Boolean);
-  if (firstIndex < 0) return lines;
-  const candidate = lines[firstIndex].replace(/^《|》$/g, "").trim();
-  if (candidate === title.trim()) {
-    lines.splice(firstIndex, 1);
-  }
-  return lines;
-}
-
-function chunkParagraphs(paragraphs: string[]): TxtChapter[] {
+function chunkParagraphs(paragraphs: TxtLine[]): SourceChapter[] {
   if (paragraphs.length === 0) return [];
-  const chunks: TxtChapter[] = [];
-  let current: string[] = [];
+  const chunks: SourceChapter[] = [];
+  let current: TxtLine[] = [];
   let count = 0;
 
   for (const paragraph of paragraphs) {
-    if (count > 0 && count + paragraph.length > FALLBACK_CHUNK_CHARS) {
+    if (count > 0 && count + paragraph.text.length > FALLBACK_CHUNK_CHARS) {
       chunks.push({ title: `第 ${chunks.length + 1} 节`, paragraphs: current });
       current = [];
       count = 0;
     }
     current.push(paragraph);
-    count += paragraph.length;
+    count += paragraph.text.length;
   }
   if (current.length > 0) {
     chunks.push({ title: `第 ${chunks.length + 1} 节`, paragraphs: current });
@@ -283,27 +293,28 @@ function chunkParagraphs(paragraphs: string[]): TxtChapter[] {
   return chunks;
 }
 
-function splitLongChapter(chapter: TxtChapter): TxtChapter[] {
-  if (chapter.paragraphs.reduce((total, paragraph) => total + paragraph.length, 0) <= MAX_CHAPTER_CHARS) {
+function splitLongChapter(chapter: SourceChapter): SourceChapter[] {
+  if (chapter.paragraphs.reduce((total, paragraph) => total + paragraph.text.length, 0) <= MAX_CHAPTER_CHARS) {
     return [chapter];
   }
 
-  const parts: string[][] = [];
-  let current: string[] = [];
+  const parts: TxtLine[][] = [];
+  let current: TxtLine[] = [];
   let count = 0;
   for (const paragraph of chapter.paragraphs) {
-    if (count > 0 && count + paragraph.length > MAX_CHAPTER_CHARS) {
+    if (count > 0 && count + paragraph.text.length > MAX_CHAPTER_CHARS) {
       parts.push(current);
       current = [];
       count = 0;
     }
     current.push(paragraph);
-    count += paragraph.length;
+    count += paragraph.text.length;
   }
   if (current.length > 0) parts.push(current);
 
   return parts.map((paragraphs, index) => ({
     title: index === 0 ? chapter.title : `${chapter.title} · 续 ${index + 1}`,
+    heading: index === 0 ? chapter.heading : undefined,
     paragraphs,
   }));
 }
@@ -312,7 +323,7 @@ function isMetadataLine(line: string): boolean {
   return /^(书名|作者|著者|简介|内容简介|出版社|出版时间|字数|分类|标签|来源|版权|声明)\s*[:：]/.test(line);
 }
 
-function isHeadingLine(line: string): boolean {
+function isHeadingLine(line: string, layout: TxtLayout = TXT_LAYOUT): boolean {
   if (!line || line.length > 56) return false;
   // Author update notes sometimes start with "第697章已经替换…" and are not
   // real chapter titles. Real titles normally put a space after 章.
@@ -322,11 +333,11 @@ function isHeadingLine(line: string): boolean {
   // Chapter titles often end with "？" or "！"; only reject a full sentence
   // ending in a period or semicolon.
   if (/[。；;]$/.test(line)) return false;
-  return CHAPTER_HEADING.test(line);
+  return (layout === 1 ? LEGACY_HEADING : CHAPTER_HEADING).test(line);
 }
 
-function chapterXhtml(title: string, paragraphs: string[]): string {
-  const body = paragraphs.map((paragraph) => `      <p>${escapeXml(paragraph)}</p>`).join("\n");
+export function renderTxtChapter({ title, paragraphs }: SourceChapter): string {
+  const body = paragraphs.map((paragraph) => `      <p>${escapeXml(paragraph.text)}</p>`).join("\n");
   return `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN" lang="zh-CN">

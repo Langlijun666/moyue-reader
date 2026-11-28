@@ -24,6 +24,7 @@ interface ReaderToolsPanelProps {
   currentChapter: string;
   bookmarks: Bookmark[];
   highlights: Highlight[];
+  anchorWarning?: string;
   onJumpSearch: (result: SearchResult) => void;
   onAddBookmark: () => void;
   onJumpBookmark: (bookmark: Bookmark) => void;
@@ -50,6 +51,7 @@ export function ReaderToolsPanel({
   currentChapter,
   bookmarks,
   highlights,
+  anchorWarning,
   onJumpSearch,
   onAddBookmark,
   onJumpBookmark,
@@ -86,6 +88,8 @@ export function ReaderToolsPanel({
           <Icon name="x" size={18} />
         </button>
       </div>
+
+      {anchorWarning ? <p className="reader-tools__empty" role="status">{anchorWarning}</p> : null}
 
       <div className="reader-tools__tabs reader-tools__tabs--three">
         <button

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import ePub from "epubjs";
+import { EpubCFI } from "epubjs";
 import type { BookMeta, Progress, ReaderSettings, SearchResult, TocEntry } from "../types";
 import { percentLabel } from "../lib/format";
 import { recordReading } from "../lib/stats";
@@ -10,7 +10,9 @@ import {
   getBackground,
   putBackground,
 } from "../lib/db";
-import { decodeTxt, txtToEpub } from "../lib/txt";
+import { closeEpub, openEpub } from "../lib/epub";
+import { decodeTxt, txtToEpub, TXT_LAYOUT } from "../lib/txt";
+import { createTxtAnchorResolver } from "../lib/txtAnchors";
 import {
   loadBookmarks,
   newBookmarkId,
@@ -114,11 +116,13 @@ export function Reader({
   const percentRef = useRef(initialProgress?.percent ?? 0);
   const settingsRef = useRef(settings);
   const onProgressRef = useRef(onProgress);
-  const initialCfiRef = useRef(initialProgress?.cfi);
   const currentCfiRef = useRef(initialProgress?.cfi);
+  const preferredPagedCfi = useRef<string | undefined>(undefined);
+  const initializedTxtAnchors = useRef(false);
   const currentHrefRef = useRef("");
   const goToNextChapterRef = useRef<() => Promise<void>>(async () => {});
   const goToPrevChapterRef = useRef<() => Promise<void>>(async () => {});
+  const flushReadingLocation = useRef<() => void>(() => {});
   const [toc, setToc] = useState<TocEntry[]>([]);
   const [currentHref, setCurrentHref] = useState("");
   const [currentLabel, setCurrentLabel] = useState(initialProgress?.chapter || "正文");
@@ -138,6 +142,7 @@ export function Reader({
   const [ttsOpen, setTtsOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolsTab, setToolsTab] = useState<ToolsTab>("search");
+  const [anchorWarning, setAnchorWarning] = useState("");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
@@ -240,7 +245,6 @@ export function Reader({
     const scroller = viewer.querySelector<HTMLElement>(".epub-container");
     const scrollerRect = scroller?.getBoundingClientRect();
     if (!scroller || !scrollerRect) return "";
-    const probe = scrollerRect.top + scrollerRect.height * 0.32;
     const rawContents = rendition.getContents?.() ?? [];
     for (const content of Array.isArray(rawContents) ? rawContents : [rawContents]) {
       const doc = content?.document as Document | undefined;
@@ -249,12 +253,9 @@ export function Reader({
       if (!frameRect || frameRect.bottom <= scrollerRect.top || frameRect.top >= scrollerRect.bottom) {
         continue;
       }
-      if (frameRect.top > probe || frameRect.bottom < probe) continue;
       const { text, nodes } = collectTextNodes(doc);
       if (!text.trim()) continue;
-      const offset = getVisibleTextOffset(doc, nodes);
-      if (offset === null) continue;
-      const position = locateOffset(nodes, offset);
+      const position = getVisibleTextPosition(doc, nodes, 14);
       if (!position) continue;
       try {
         const range = doc!.createRange();
@@ -270,61 +271,48 @@ export function Reader({
     return "";
   }, []);
 
-  const frameForHref = useCallback((href: string): HTMLIFrameElement | null => {
-    const clean = href.split("#")[0];
-    if (!clean) return null;
-    const frames = Array.from(
-      viewerRef.current?.querySelectorAll<HTMLIFrameElement>(".reader__viewport iframe") ?? [],
-    );
-    return (
-      frames.find((frame) => {
-        const base = frame.contentDocument?.baseURI ?? "";
-        return base.split("#")[0].endsWith(clean) || base.includes(clean);
-      }) ?? null
-    );
+  const alignScrollToCfi = useCallback((cfi: string) => {
+    const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container");
+    if (!scroller) return;
+    try {
+      const range: Range | undefined = renditionRef.current?.getRange(cfi);
+      const frame = range?.startContainer.ownerDocument?.defaultView?.frameElement;
+      if (!range || !frame) return;
+      let anchor = range.getBoundingClientRect();
+      if (!anchor.height) {
+        const node = range.startContainer;
+        const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+        if (element) anchor = element.getBoundingClientRect();
+      }
+      if (!anchor.height) return;
+      const offset = frame.getBoundingClientRect().top + anchor.top -
+        scroller.getBoundingClientRect().top;
+      if (Math.abs(offset) > 4) scroller.scrollTop += offset;
+    } catch {
+      // A CFI can outlive a section that has been removed from the viewport.
+    }
   }, []);
 
   const jumpToCfi = useCallback(
     async (cfi: string) => {
       collapseChrome();
       const rendition = renditionRef.current;
-      const book = bookRef.current;
-      if (!rendition || !book) return;
-      await rendition.display(cfi).catch(() => undefined);
-      if (!isScrollMode) return;
-      const spineItem = book.spine.get(cfi) as { href?: string } | null;
-      const targetHref = spineItem?.href ?? "";
-      const apply = async () => {
-        try {
-          const range = await book.getRange(cfi).catch(() => null);
-          const fallbackFrame = range?.startContainer?.ownerDocument?.defaultView
-            ?.frameElement as HTMLIFrameElement | null;
-          const frame = frameForHref(targetHref) ?? fallbackFrame;
-          const view = frame?.closest<HTMLElement>(".epub-view");
-          const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container");
-          if (!view || !scroller) return;
-          let target = view.offsetTop;
-          const doc = frame?.contentDocument;
-          if (range && doc && range.startContainer.ownerDocument === doc) {
-            const rect = range.getBoundingClientRect();
-            target = Math.max(0, view.offsetTop + rect.top);
-          }
-          const delta = scroller.scrollTop - target;
-          // This is an explicit jump, so correct a large delta too.
-          if (Math.abs(delta) > 4 && Math.abs(delta) < 5000) {
-            scroller.scrollTop = target;
-          }
-        } catch {
-          // A stale CFI should not break navigation.
-        }
-      };
-      window.setTimeout(() => void apply(), 220);
-      window.setTimeout(() => void apply(), 700);
-      window.setTimeout(() => void apply(), 1400);
-      window.setTimeout(() => void apply(), 2200);
+      if (!rendition) return;
+      try {
+        if (!isScrollMode) preferredPagedCfi.current = cfi;
+        await rendition.display(cfi);
+        if (isScrollMode && renditionRef.current === rendition) alignScrollToCfi(cfi);
+      } catch {
+        // An obsolete anchor must not interrupt the current reading session.
+      }
     },
-    [collapseChrome, frameForHref, isScrollMode],
+    [alignScrollToCfi, collapseChrome, isScrollMode],
   );
+
+  const returnToShelf = () => {
+    flushReadingLocation.current();
+    onBack();
+  };
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -559,20 +547,43 @@ export function Reader({
     let resizeTimer = 0;
     let resizeHandler: (() => void) | null = null;
     let scrollTimer = 0;
-    let lastProgressAt = 0;
+    let saveVisibleLocation: (() => void) | undefined;
+    const opening = new AbortController();
 
     const boot = async () => {
       try {
-        const source =
-          meta.format === "txt"
-            ? await txtToEpub(decodeTxt(data), meta.title, meta.author, meta.id)
-            : data.slice(0);
+        const txt = meta.format === "txt" ? decodeTxt(data) : undefined;
+        const source = txt === undefined ? data : await txtToEpub(txt, meta.title, meta.author, meta.id);
         if (disposed) return;
 
-        book = ePub(source);
+        book = await openEpub(source, opening.signal);
+        if (disposed) {
+          closeEpub(book);
+          return;
+        }
         bookRef.current = book;
-        await book.ready;
-        if (disposed) return;
+        if (txt !== undefined && !initializedTxtAnchors.current) {
+          const savedBookmarks = loadBookmarks(meta.id);
+          const savedHighlights = loadHighlights(meta.id);
+          const legacy = [initialProgress, ...savedBookmarks, ...savedHighlights]
+            .some((anchor) => anchor && anchor.txtLayout !== TXT_LAYOUT);
+          if (legacy) {
+            const restoreAnchor = createTxtAnchorResolver(txt, meta.title);
+            if (initialProgress) currentCfiRef.current = restoreAnchor(initialProgress, true)?.cfi;
+            setBookmarks(savedBookmarks.map((bookmark) => {
+              if (bookmark.txtLayout === TXT_LAYOUT) return bookmark;
+              const location = restoreAnchor(bookmark, true);
+              return location ? { ...bookmark, ...location, href: undefined, offset: undefined } : bookmark;
+            }));
+            const migrated = savedHighlights.map((highlight) => {
+              const location = restoreAnchor(highlight);
+              return location ? { ...highlight, ...location } : highlight;
+            });
+            highlightsRef.current = migrated;
+            setHighlights(migrated);
+          }
+          initializedTxtAnchors.current = true;
+        }
 
         const rendition = book.renderTo(viewer, {
           width: viewer.clientWidth || 900,
@@ -725,6 +736,7 @@ export function Reader({
 
           const showSelection = () => {
             window.setTimeout(() => {
+              if (disposed) return;
               const sel = document.getSelection();
               if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
                 setSelection(null);
@@ -761,11 +773,12 @@ export function Reader({
               const rawTop = frameRect.top + rect.top - 52;
               const top =
                 rawTop < 76 ? frameRect.top + rect.bottom + 10 : rawTop;
-              const href = contents.section?.href ?? "";
+              const section = book.spine.get(cfi);
+              const index = currentTocIndex(flatTocRef.current, section?.href ?? "", cfi, section, rendition);
               setSelection({
                 cfi,
                 text: text.slice(0, 400),
-                chapter: findLabel(tocRef.current, href) || currentLabelRef.current,
+                chapter: flatTocRef.current[index]?.label || currentLabelRef.current,
                 percent: percentRef.current,
                 left,
                 top,
@@ -802,7 +815,8 @@ export function Reader({
         if (!disposed) {
           let entries = mapToc(navigation?.toc ?? []);
           if (entries.length <= 1) {
-            const scanned = await buildSpineToc(book);
+            const scanned = await buildSpineToc(book, opening.signal);
+            if (disposed) return;
             if (scanned.length > entries.length) entries = scanned;
           }
           setToc(entries);
@@ -810,10 +824,13 @@ export function Reader({
           flatTocRef.current = flattenToc(entries);
         }
 
-        const startCfi = currentCfiRef.current || initialCfiRef.current;
+        const startCfi = currentCfiRef.current;
+        preferredPagedCfi.current = isScrollMode ? undefined : startCfi;
         try {
-          await rendition.display(startCfi || undefined);
+          await rendition.display(startCfi);
+          if (startCfi && isScrollMode) alignScrollToCfi(startCfi);
         } catch {
+          preferredPagedCfi.current = undefined;
           await rendition.display();
         }
         if (disposed) return;
@@ -824,6 +841,7 @@ export function Reader({
           const annotations = rendition.annotations;
           if (!annotations) return;
           for (const highlight of highlightsRef.current) {
+            if (meta.format === "txt" && highlight.txtLayout !== TXT_LAYOUT) continue;
             try {
               annotations.remove(highlight.cfi, "highlight");
               annotations.highlight(
@@ -849,140 +867,62 @@ export function Reader({
         rendition.on("rendered", applyHighlights);
         applyHighlights();
 
-        const markChapterPosition = (href: string) => {
+        let lastSaved: Pick<Progress, "cfi" | "percent" | "chapter"> | undefined;
+        const updateFromLocation = (location: any, scrollCfi?: string) => {
+          const visibleCfi = scrollCfi || location?.start?.cfi;
+          if (!visibleCfi || disposed) return;
+          // Pagination may land at the start of the page containing a restored
+          // CFI. Keep the precise anchor while that same page remains visible.
+          let cfi = visibleCfi;
+          const preferred = preferredPagedCfi.current;
+          if (!isScrollMode && preferred) {
+            if (cfiIsWithin(preferred, visibleCfi, location?.end?.cfi)) cfi = preferred;
+            else preferredPagedCfi.current = undefined;
+          }
+          const section = book.spine.get(cfi);
+          const href = section?.href ?? location?.start?.href ?? "";
           const chapters = flatTocRef.current;
-          const index = chapters.findIndex(
-            (entry) => (entry.href ?? "").split("#")[0] === href.split("#")[0],
-          );
-          if (index >= 0) {
-            setChapterNumber(index + 1);
-            setHasPrevChapter(index > 0);
-            setHasNextChapter(index < chapters.length - 1);
-            return;
-          }
-          const items = book.spine?.spineItems ?? [];
-          const spineIndex = items.findIndex(
-            (item: any) => (item.href ?? "").split("#")[0] === href.split("#")[0],
-          );
-          setChapterNumber(spineIndex >= 0 ? spineIndex + 1 : null);
-          setHasPrevChapter(spineIndex > 0);
-          setHasNextChapter(spineIndex >= 0 && spineIndex < items.length - 1);
-        };
+          const index = currentTocIndex(chapters, href, cfi, section, rendition);
+          const entry = chapters[index];
+          const label = entry?.label || "正文";
+          const currentTarget = entry?.href || href;
+          const spine = book.spine?.spineItems ?? [];
+          const sectionIndex = section?.index ?? 0;
+          setChapterNumber(entry ? index + 1 : spine.length ? sectionIndex + 1 : null);
+          setHasPrevChapter(entry ? index > 0 : sectionIndex > 0);
+          setHasNextChapter(entry ? index < chapters.length - 1 : sectionIndex < spine.length - 1);
 
-        const updateFromLocation = (location: any, allowZero = false) => {
-          const href = location?.start?.href ?? "";
-          if (href) currentHrefRef.current = href;
-          const label = findLabel(tocRef.current, href) || "正文";
-          let nextPercent = percentRef.current;
-          try {
-            if (locationsReadyRef.current && book.locations.length() > 0) {
-              nextPercent = book.locations.percentageFromCfi(location?.start?.cfi ?? "");
-            } else {
-              const chapters = flatTocRef.current;
-              const index = chapters.findIndex(
-                (entry) => entry.href.split("#")[0] === href.split("#")[0],
-              );
-              if (index >= 0) {
-                nextPercent = chapters.length > 1 ? index / (chapters.length - 1) : 0;
-              } else if (allowZero) {
-                nextPercent = 0;
-              }
+          let nextPercent = spine.length > 1 ? sectionIndex / (spine.length - 1) : 0;
+          if (locationsReadyRef.current && book.locations.length() > 0) {
+            try {
+              const indexed = book.locations.percentageFromCfi(cfi);
+              if (Number.isFinite(indexed)) nextPercent = indexed;
+            } catch {
+              // Retain the spine-based estimate for an unindexed anchor.
             }
-          } catch {
-            // An unknown CFI should not interrupt reading.
           }
-          if (Number.isFinite(nextPercent)) {
-            percentRef.current = nextPercent;
-            setPercent(nextPercent);
-          }
-          setCurrentHref(href);
+          const percent = Math.max(0, Math.min(1, nextPercent));
+          currentCfiRef.current = cfi;
+          currentHrefRef.current = currentTarget;
+          currentLabelRef.current = label;
+          percentRef.current = percent;
+          setCurrentHref(currentTarget);
           setCurrentLabel(label);
-          markChapterPosition(href);
-          if (location?.start?.cfi) {
-            currentCfiRef.current = location.start.cfi;
+          setPercent(percent);
+          if (!lastSaved || lastSaved.cfi !== cfi || lastSaved.percent !== percent || lastSaved.chapter !== label) {
+            lastSaved = { cfi, percent, chapter: label };
             onProgressRef.current({
-              cfi: location.start.cfi,
-              percent: percentRef.current,
-              chapter: label,
+              ...lastSaved,
               updatedAt: Date.now(),
+              txtLayout: meta.format === "txt" ? TXT_LAYOUT : undefined,
             });
           }
         };
 
-        const findVisibleChapter = (scroller: HTMLElement): string | undefined => {
-          const scrollerRect = scroller.getBoundingClientRect();
-          const probe = scrollerRect.top + scrollerRect.height * 0.35;
-          const frames = Array.from(viewer.querySelectorAll("iframe"));
-          let fallback: string | undefined;
-
-          for (const frame of frames) {
-            const rect = frame.getBoundingClientRect();
-            if (rect.bottom <= scrollerRect.top || rect.top >= scrollerRect.bottom) continue;
-            try {
-              const heading = frame.contentDocument
-                ?.querySelector("h1, h2, h3")
-                ?.textContent?.replace(/\s+/g, " ")
-                .trim();
-              if (heading && rect.top <= probe && rect.bottom >= probe) return heading;
-              if (heading && !fallback) fallback = heading;
-            } catch {
-              // Ignore inaccessible frames; the next section may still work.
-            }
-          }
-          return fallback;
-        };
-
-        const restoreScrollPosition = () => {
-          const scroller = viewer.querySelector<HTMLElement>(".epub-container");
-          if (!scroller) return;
-          const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-          const target = Math.min(maxScroll, Math.max(0, percentRef.current * maxScroll));
-          if (Math.abs(scroller.scrollTop - target) > 3) {
-            scroller.scrollTop = target;
-          }
-        };
-
         const updateScrollLocation = () => {
-          if (!isScrollMode || disposed) return;
-          const scroller = viewer.querySelector<HTMLElement>(".epub-container");
-          if (!scroller) return;
-
-          const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-          const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
-          const label = findVisibleChapter(scroller) || currentLabel || "正文";
-          let cfi = currentCfiRef.current || "";
-
-          try {
-            if (locationsReadyRef.current && book.locations.length() > 0) {
-              cfi = book.locations.cfiFromPercentage(ratio) || cfi;
-            }
-          } catch {
-            // Keep the last known CFI if location lookup fails.
-          }
-
-          percentRef.current = ratio;
-          setPercent(ratio);
-          setCurrentLabel(label);
-          const href = findHrefByLabel(tocRef.current, label);
-          if (href) {
-            currentHrefRef.current = href;
-            setCurrentHref(href);
-            markChapterPosition(href);
-          }
-
-          if (cfi) {
-            currentCfiRef.current = cfi;
-            const now = Date.now();
-            if (now - lastProgressAt > 300 || ratio >= 1) {
-              lastProgressAt = now;
-              onProgressRef.current({
-                cfi,
-                percent: ratio,
-                chapter: label,
-                updatedAt: now,
-              });
-            }
-          }
+          if (disposed) return;
+          const cfi = currentScrollCfi();
+          updateFromLocation(cfi ? null : rendition.currentLocation?.(), cfi);
         };
 
         const attachScrollListener = () => {
@@ -1007,10 +947,10 @@ export function Reader({
 
         if (isScrollMode) {
           attachScrollListener();
-          window.requestAnimationFrame(() => {
-            restoreScrollPosition();
-            updateScrollLocation();
-          });
+          saveVisibleLocation = updateScrollLocation;
+          flushReadingLocation.current = updateScrollLocation;
+          window.addEventListener("pagehide", updateScrollLocation);
+          window.requestAnimationFrame(updateScrollLocation);
         } else {
           rendition.on("relocated", (location: any) => updateFromLocation(location));
           window.requestAnimationFrame(() => {
@@ -1035,7 +975,7 @@ export function Reader({
               updateScrollLocation();
             } else {
               const current = rendition.currentLocation?.();
-              if (current) updateFromLocation(current, true);
+              if (current) updateFromLocation(current);
             }
           })
           .catch(() => {
@@ -1055,7 +995,11 @@ export function Reader({
     void boot();
 
     return () => {
+      saveVisibleLocation?.();
+      if (saveVisibleLocation) window.removeEventListener("pagehide", saveVisibleLocation);
+      flushReadingLocation.current = () => {};
       disposed = true;
+      opening.abort();
       applyHighlightsRef.current = () => {};
       openHighlightRef.current = () => {};
       if (resizeHandler) window.removeEventListener("resize", resizeHandler);
@@ -1066,23 +1010,12 @@ export function Reader({
         window.clearTimeout(scrollTimer);
         scrollTimer = 0;
       }
-      const liveLocation = isScrollMode ? null : renditionRef.current?.currentLocation?.();
-      if (liveLocation?.start?.cfi) {
-        currentCfiRef.current = liveLocation.start.cfi;
-      } else if (isScrollMode) {
-        const precise = currentScrollCfi();
-        if (precise) currentCfiRef.current = precise;
-      }
       try {
         renditionRef.current?.destroy();
       } catch {
         // Ignore teardown races.
       }
-      try {
-        book?.destroy();
-      } catch {
-        // Ignore teardown races.
-      }
+      closeEpub(book);
       renditionRef.current = null;
       bookRef.current = null;
     };
@@ -1172,7 +1105,7 @@ export function Reader({
     const { text, nodes } = collectTextNodes(documentElement);
     if (text.trim().length <= 5) return null;
 
-    let startOffset = getVisibleTextOffset(documentElement, nodes) ?? 0;
+    let startOffset = getVisibleTextPosition(documentElement, nodes)?.textOffset ?? 0;
     if (startOffset === 0) {
       try {
         const range = await book.getRange(location?.start?.cfi);
@@ -1367,107 +1300,64 @@ export function Reader({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
 
-  // In the continuous scroll manager display(href) can stop just short of the
-  // section boundary, leaving the previous chapter's last line on screen.
-  const alignScrollToHref = useCallback(
-    (href: string) => {
-      if (!isScrollMode) return;
-      const clean = href.split("#")[0];
-      const apply = () => {
-        const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container");
-        const frame = frameForHref(clean);
-        const view = frame?.closest<HTMLElement>(".epub-view");
-        if (!scroller || !view) return;
-        const delta = scroller.scrollTop - view.offsetTop;
-        // Correct epub.js landing slightly off the boundary, but do not yank
-        // the reader back if they have already scrolled somewhere else.
-        if (Math.abs(delta) > 4 && Math.abs(delta) < 400) {
-          scroller.scrollTop = view.offsetTop;
+  const displayChapter = useCallback(async (entry: TocEntry) => {
+    const book = bookRef.current;
+    let cfi = entry.cfi;
+    const fragment = entry.href.split("#")[1];
+    if (!cfi && fragment && book) {
+      try {
+        const section = book.spine.get(entry.href);
+        if (section) {
+          await section.load(book.load.bind(book));
+          const element = section.document?.getElementById(decodeURIComponent(fragment));
+          if (element) cfi = section.cfiFromElement(element);
         }
-      };
-      for (const delay of [140, 420, 900, 1500, 2400, 3200]) {
-        window.setTimeout(apply, delay);
+      } catch {
+        // The reader can still let epub.js navigate to the original link.
       }
-    },
-    [collapseChrome, frameForHref, isScrollMode],
-  );
-
-  const jumpTo = (href: string) => {
-    collapseChrome();
-    setTocOpen(false);
-    const display = renditionRef.current?.display(href);
-    if (display) {
-      void display.then(() => alignScrollToHref(href)).catch(() => undefined);
     }
+    if (bookRef.current !== book) return;
+    if (cfi) return jumpToCfi(cfi);
+    collapseChrome();
+    await renditionRef.current?.display(entry.href).catch(() => undefined);
+  }, [collapseChrome, jumpToCfi]);
+
+  const jumpTo = (entry: TocEntry) => {
+    setTocOpen(false);
+    void displayChapter(entry);
   };
 
-  const goToNextChapter = useCallback(async () => {
+  const goToAdjacentChapter = useCallback(async (direction: -1 | 1) => {
     const rendition = renditionRef.current;
     if (!rendition) return;
-    collapseChrome();
-    setSelection(null);
-    const href = (currentHrefRef.current || rendition.currentLocation?.()?.start?.href || "").split("#")[0];
+    const href = currentHrefRef.current || rendition.currentLocation?.()?.start?.href || "";
+    const base = href.split("#")[0];
     const chapters = flatTocRef.current;
-    const index = chapters.findIndex(
-      (entry) => (entry.href ?? "").split("#")[0] === href,
-    );
-    if (index >= 0 && index < chapters.length - 1) {
-      const target = chapters[index + 1].href;
-      await rendition.display(target).catch(() => undefined);
-      alignScrollToHref(target);
+    let index = chapters.findIndex((entry) => entry.href === href);
+    if (index < 0) index = chapters.findIndex((entry) => entry.href.split("#")[0] === base);
+    setSelection(null);
+    if (index >= 0 && chapters[index + direction]) {
+      await displayChapter(chapters[index + direction]);
       return;
     }
-
-    // Books without a usable TOC still have a spine order.
+    // EPUBs without a usable TOC can still advance by a spine item.
     const items = bookRef.current?.spine?.spineItems ?? [];
-    const spineIndex = items.findIndex(
-      (item: any) => (item.href ?? "").split("#")[0] === href,
-    );
-    for (let next = spineIndex + 1; next > 0 && next < items.length; next += 1) {
-      if (items[next].linear === false) continue;
+    const spineIndex = items.findIndex((item: any) => (item.href ?? "").split("#")[0] === base);
+    if (spineIndex < 0) return;
+    for (let next = spineIndex + direction; next >= 0 && next < items.length; next += direction) {
+      if (!items[next].linear) continue;
       try {
+        collapseChrome();
         await rendition.display(items[next].href);
-        alignScrollToHref(items[next].href);
         return;
       } catch {
-        // Try the following section.
+        // Try the adjacent readable section.
       }
     }
-  }, [alignScrollToHref, collapseChrome]);
+  }, [collapseChrome, displayChapter]);
 
-  const goToPrevChapter = useCallback(async () => {
-    const rendition = renditionRef.current;
-    if (!rendition) return;
-    collapseChrome();
-    setSelection(null);
-    const href = (currentHrefRef.current || rendition.currentLocation?.()?.start?.href || "").split("#")[0];
-    const chapters = flatTocRef.current;
-    const index = chapters.findIndex(
-      (entry) => (entry.href ?? "").split("#")[0] === href,
-    );
-    if (index > 0) {
-      const target = chapters[index - 1].href;
-      await rendition.display(target).catch(() => undefined);
-      alignScrollToHref(target);
-      return;
-    }
-
-    // Books without a usable TOC still have a spine order.
-    const items = bookRef.current?.spine?.spineItems ?? [];
-    const spineIndex = items.findIndex(
-      (item: any) => (item.href ?? "").split("#")[0] === href,
-    );
-    for (let prev = spineIndex - 1; prev >= 0; prev -= 1) {
-      if (items[prev].linear === false) continue;
-      try {
-        await rendition.display(items[prev].href);
-        alignScrollToHref(items[prev].href);
-        return;
-      } catch {
-        // Try the previous section.
-      }
-    }
-  }, [alignScrollToHref, collapseChrome]);
+  const goToNextChapter = useCallback(() => goToAdjacentChapter(1), [goToAdjacentChapter]);
+  const goToPrevChapter = useCallback(() => goToAdjacentChapter(-1), [goToAdjacentChapter]);
 
   useEffect(() => {
     goToNextChapterRef.current = goToNextChapter;
@@ -1482,7 +1372,7 @@ export function Reader({
       if (locationsReadyRef.current && book.locations.length() > 0) {
         const cfi = book.locations.cfiFromPercentage(value / 1000);
         if (cfi) {
-          void rendition.display(cfi);
+          void jumpToCfi(cfi);
           return;
         }
       }
@@ -1495,8 +1385,8 @@ export function Reader({
         chapters.length - 1,
         Math.max(0, Math.round((value / 1000) * (chapters.length - 1))),
       );
-      const href = chapters[index]?.href;
-      if (href) void rendition.display(href);
+      const entry = chapters[index];
+      if (entry) void displayChapter(entry);
     } catch {
       // Ignore a slider move before the book is ready.
     }
@@ -1640,87 +1530,36 @@ export function Reader({
   };
 
   const addBookmark = () => {
-    const rendition = renditionRef.current;
-    const location = rendition?.currentLocation?.();
-    const cfi = (isScrollMode ? currentScrollCfi() : "") || location?.start?.cfi;
+    const location = renditionRef.current?.currentLocation?.();
+    const cfi = (isScrollMode ? currentScrollCfi() : currentCfiRef.current) || location?.start?.cfi;
     if (!cfi) return;
-    if (bookmarks.some((bookmark) => bookmark.cfi === cfi)) {
-      setToolsTab("bookmarks");
-      return;
+    if (!bookmarks.some((bookmark) => bookmark.cfi === cfi)) {
+      const next = [
+        ...bookmarks,
+        {
+          id: newBookmarkId(),
+          cfi,
+          percent: percentRef.current,
+          chapter: currentLabelRef.current,
+          createdAt: Date.now(),
+          txtLayout: meta.format === "txt" ? TXT_LAYOUT : undefined,
+        },
+      ];
+      setBookmarks(next);
+      saveBookmarks(meta.id, next);
     }
-    let percent = percentRef.current;
-    let anchorHref = "";
-    let anchorOffset: number | undefined;
-    if (isScrollMode) {
-      const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container");
-      if (scroller) {
-        const max = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-        percent = Math.min(1, Math.max(0, scroller.scrollTop / max));
-        const probe = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.32;
-        const frames = Array.from(
-          viewerRef.current?.querySelectorAll<HTMLIFrameElement>(".reader__viewport iframe") ?? [],
-        );
-        const frame = frames.find((item) => {
-          const rect = item.getBoundingClientRect();
-          return rect.top <= probe && rect.bottom >= probe;
-        });
-        const view = frame?.closest<HTMLElement>(".epub-view");
-        if (frame && view) {
-          anchorHref =
-            currentHrefRef.current ||
-            (frame.contentDocument?.baseURI ?? "").split("/").pop() ||
-            "";
-          anchorOffset = Math.max(0, scroller.scrollTop - view.offsetTop);
-        }
-      }
-    }
-    const next = [
-      ...bookmarks,
-      {
-        id: newBookmarkId(),
-        cfi,
-        percent,
-        chapter: currentLabel,
-        createdAt: Date.now(),
-        href: anchorHref || undefined,
-        offset: anchorOffset,
-      },
-    ];
-    setBookmarks(next);
-    saveBookmarks(meta.id, next);
+    setAnchorWarning("");
     setToolsTab("bookmarks");
   };
 
   const jumpToBookmark = async (bookmark: Bookmark) => {
-    collapseChrome();
-    const rendition = renditionRef.current;
-    if (!rendition) return;
-    setToolsOpen(false);
-    if (isScrollMode) {
-      const applyAnchor = () => {
-        if (!bookmark.href || typeof bookmark.offset !== "number") return false;
-        const frame = frameForHref(bookmark.href);
-        const view = frame?.closest<HTMLElement>(".epub-view");
-        const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container");
-        if (!view || !scroller) return false;
-        scroller.scrollTop = Math.max(0, view.offsetTop + bookmark.offset);
-        return true;
-      };
-      if (applyAnchor()) return;
-      if (bookmark.href && typeof bookmark.offset === "number") {
-        await rendition.display(bookmark.cfi).catch(() => undefined);
-        window.setTimeout(applyAnchor, 250);
-        window.setTimeout(applyAnchor, 800);
-        return;
-      }
-      // Older bookmarks only have a percent; use it as a best effort.
-      const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container");
-      if (scroller) {
-        const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        scroller.scrollTop = Math.min(max, Math.max(0, bookmark.percent * max));
-        return;
-      }
+    if (!renditionRef.current) return;
+    if (meta.format === "txt" && bookmark.txtLayout !== TXT_LAYOUT) {
+      setAnchorWarning("此旧书签的位置无法确认，书签已保留。");
+      return;
     }
+    setAnchorWarning("");
+    setToolsOpen(false);
     await jumpToCfi(bookmark.cfi);
   };
 
@@ -1756,6 +1595,7 @@ export function Reader({
                 text: selection.text,
                 chapter: selection.chapter,
                 updatedAt: now,
+                txtLayout: meta.format === "txt" ? TXT_LAYOUT : undefined,
               }
             : item,
         )
@@ -1771,6 +1611,7 @@ export function Reader({
             note,
             createdAt: now,
             updatedAt: now,
+            txtLayout: meta.format === "txt" ? TXT_LAYOUT : undefined,
           },
         ];
     highlightsRef.current = next;
@@ -1809,6 +1650,11 @@ export function Reader({
   const jumpToHighlight = async (highlight: Highlight) => {
     const rendition = renditionRef.current;
     if (!rendition) return;
+    if (meta.format === "txt" && highlight.txtLayout !== TXT_LAYOUT) {
+      setAnchorWarning("此旧划线的位置无法确认，划线和笔记已保留。");
+      return;
+    }
+    setAnchorWarning("");
     setToolsOpen(false);
     setSelection(null);
     await jumpToCfi(highlight.cfi);
@@ -1934,7 +1780,7 @@ export function Reader({
       }}
     >
       <header className="reader__topbar">
-        <button className="icon-button icon-button--quiet" onClick={onBack} aria-label="回到书架">
+        <button className="icon-button icon-button--quiet" onClick={returnToShelf} aria-label="回到书架">
           <Icon name="arrow-left" size={20} />
         </button>
         {showSidebarToggle ? (
@@ -2092,7 +1938,7 @@ export function Reader({
             <Icon name="book" size={34} />
             <h3>书页没有展开</h3>
             <p>{error}</p>
-            <button className="button button--primary" onClick={onBack}>
+            <button className="button button--primary" onClick={returnToShelf}>
               回到书架
             </button>
           </div>
@@ -2144,6 +1990,7 @@ export function Reader({
               currentChapter={currentLabel}
               bookmarks={bookmarks}
               highlights={highlights}
+              anchorWarning={anchorWarning}
               onJumpSearch={(result) => void jumpToSearchResult(result)}
               onAddBookmark={addBookmark}
               onJumpBookmark={(bookmark) => void jumpToBookmark(bookmark)}
@@ -2353,15 +2200,16 @@ function locateOffset(
   return null;
 }
 
-function getVisibleTextOffset(
+function getVisibleTextPosition(
   document: Document | undefined,
   nodes: TextNodePosition[],
-): number | null {
+  topInset = 0,
+): { node: Text; offset: number; textOffset: number } | null {
   const view = document?.defaultView;
   if (!document || !view) return null;
   const frame = view.frameElement as HTMLIFrameElement | null;
   const frameRect = frame?.getBoundingClientRect();
-  const viewport = frame?.closest(".reader__viewport")?.getBoundingClientRect();
+  const viewport = frame?.closest(".epub-container, .reader__viewport")?.getBoundingClientRect();
   const left = frameRect
     ? Math.max(0, (viewport?.left ?? frameRect.left) - frameRect.left)
     : 0;
@@ -2369,7 +2217,7 @@ function getVisibleTextOffset(
     ? Math.min(frameRect.width, (viewport?.right ?? frameRect.right) - frameRect.left)
     : view.innerWidth;
   const top = frameRect
-    ? Math.max(0, (viewport?.top ?? frameRect.top) - frameRect.top)
+    ? Math.max(0, (viewport?.top ?? frameRect.top) + topInset - frameRect.top)
     : 0;
   const bottom = frameRect
     ? Math.min(frameRect.height, (viewport?.bottom ?? frameRect.bottom) - frameRect.top)
@@ -2405,17 +2253,22 @@ function getVisibleTextOffset(
     const caret = document.caretRangeFromPoint(x, y);
     if (caret?.startContainer.nodeType === Node.TEXT_NODE) {
       const entry = nodes.find((node) => node.node === caret.startContainer);
-      if (entry) return entry.start + caret.startOffset;
+      if (entry) return {
+        node: entry.node,
+        offset: caret.startOffset,
+        textOffset: entry.start + caret.startOffset,
+      };
     }
   }
   return null;
 }
 
-async function buildSpineToc(book: any): Promise<TocEntry[]> {
+async function buildSpineToc(book: any, signal: AbortSignal): Promise<TocEntry[]> {
   const items = book?.spine?.spineItems ?? [];
   const entries: TocEntry[] = [];
   const limit = Math.min(items.length, 300);
   for (let index = 0; index < limit; index += 1) {
+    if (signal.aborted) break;
     const item = items[index];
     if (item.linear === false) continue;
     try {
@@ -2432,10 +2285,11 @@ async function buildSpineToc(book: any): Promise<TocEntry[]> {
       if (!href) continue;
       if (headings.length) {
         for (const [headingIndex, heading] of headings.entries()) {
-          if (!heading.element.id) {
-            heading.element.id = `moyue-heading-${index}-${headingIndex}`;
-          }
-          entries.push({ href: `${href}#${heading.element.id}`, label: heading.label });
+          entries.push({
+            href: `${href}#${heading.element.id || `moyue-heading-${index}-${headingIndex}`}`,
+            label: heading.label,
+            cfi: item.cfiFromElement(heading.element),
+          });
         }
       } else {
         const text = (document.body?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -2481,21 +2335,48 @@ function cleanLabel(label: string): string {
 
 function findLabel(items: TocEntry[], href: string): string | undefined {
   const base = href.split("#")[0];
-  for (const item of items) {
-    if (item.href.split("#")[0] === base) return item.label;
-    const child = findLabel(item.children ?? [], href);
-    if (child) return child;
-  }
-  return undefined;
+  const entries = flattenToc(items);
+  return (entries.find((item) => item.href === href) ??
+    entries.find((item) => item.href.split("#")[0] === base))?.label;
 }
 
-function findHrefByLabel(items: TocEntry[], label: string): string | undefined {
-  for (const item of items) {
-    if (item.label === label) return item.href;
-    const child = findHrefByLabel(item.children ?? [], label);
-    if (child) return child;
+function cfiIsWithin(cfi: string, start: string, end?: string): boolean {
+  try {
+    const comparison = new EpubCFI();
+    return comparison.compare(cfi, start) >= 0 && comparison.compare(cfi, end ?? start) <= 0;
+  } catch {
+    return false;
   }
-  return undefined;
+}
+
+function currentTocIndex(entries: TocEntry[], href: string, cfi: string, section: any, rendition: any): number {
+  const base = href.split("#")[0];
+  const contents = rendition.getContents?.() ?? [];
+  const visible = (Array.isArray(contents) ? contents : [contents])
+    .find((content) => content?.sectionIndex === section?.index);
+  const comparison = new EpubCFI();
+  let fallback = -1;
+  let best = -1;
+  let bestCfi: string | undefined;
+  entries.forEach((entry, index) => {
+    const [path, fragment] = entry.href.split("#");
+    if (path !== base) return;
+    if (fallback < 0) fallback = index;
+    try {
+      const element = fragment
+        ? visible?.document?.getElementById(decodeURIComponent(fragment))
+        : visible?.document?.body;
+      const target = entry.cfi ?? (element && section?.cfiFromElement(element));
+      if (target && comparison.compare(target, cfi) <= 0 &&
+        (!bestCfi || comparison.compare(target, bestCfi) >= 0)) {
+        best = index;
+        bestCfi = target;
+      }
+    } catch {
+      // An unreadable fragment should not hide the rest of the section.
+    }
+  });
+  return best >= 0 ? best : fallback;
 }
 
 function applyReaderTheme(

@@ -5,7 +5,7 @@ import { Icon } from "./Icons";
 interface TocPanelProps {
   toc: TocEntry[];
   currentHref: string;
-  onSelect: (href: string) => void;
+  onSelect: (entry: TocEntry) => void;
   onClose: () => void;
 }
 
@@ -76,15 +76,15 @@ function TocBranch({
   entry: TocEntry;
   depth: number;
   currentHref: string;
-  onSelect: (href: string) => void;
+  onSelect: (entry: TocEntry) => void;
 }) {
-  const active = hrefMatches(entry.href, currentHref);
+  const active = entry.href === currentHref;
   return (
     <>
       <button
         className={`toc-item ${active ? "toc-item--active" : ""}`}
         style={{ paddingLeft: `${18 + depth * 16}px` }}
-        onClick={() => onSelect(entry.href)}
+        onClick={() => onSelect(entry)}
       >
         <span>{entry.label || "未命名章节"}</span>
         {active ? <span className="toc-item__dot" aria-hidden="true" /> : null}
@@ -100,8 +100,4 @@ function TocBranch({
       ))}
     </>
   );
-}
-
-function hrefMatches(a: string, b: string): boolean {
-  return a.split("#")[0] === b.split("#")[0];
 }

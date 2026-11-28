@@ -24,6 +24,13 @@ export type LibrarySort = "recent" | "author" | "series" | "added";
 
 export type BookFormat = "epub" | "txt" | "pdf";
 
+export interface VolumeIdentity {
+  sourceKey: string;
+  groupId: string;
+  groupTitle: string;
+  volumeIndex: number;
+}
+
 export interface ReaderSettings {
   theme: ThemeName;
   fontSize: number;
@@ -60,6 +67,7 @@ export interface BookMeta {
   description?: string;
   addedAt: number;
   lastOpenedAt: number;
+  sourceKey?: string;
   groupId?: string;
   groupTitle?: string;
   volumeIndex?: number;
@@ -71,11 +79,13 @@ export interface Progress {
   percent: number;
   chapter: string;
   updatedAt: number;
+  txtLayout?: number;
 }
 
 export interface TocEntry {
   href: string;
   label: string;
+  cfi?: string;
   children?: TocEntry[];
 }
 

@@ -43,9 +43,10 @@ TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 先更新 `CHANGELOG.md`、README 下载链接和 `versions/` 下对应的版本记录，提交发布所需变更。标签中的版本号用于工作流构建时同步包版本。
 
 ```powershell
-git tag local-v0.34.6
-git tag online-v0.34.6
-git push --atomic origin main local-v0.34.6 online-v0.34.6
+$version = "0.34.7"
+git tag "local-v$version"
+git tag "online-v$version"
+git push --atomic origin main "local-v$version" "online-v$version"
 ```
 
 两个工作流成功后，确认对应 GitHub Release 含安装包、签名和更新清单，并检查两个 OSS 清单中的版本号与安装包下载地址。 [Local 清单](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/latest.json) · [Online 清单](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/latest.json)

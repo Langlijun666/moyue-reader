@@ -14,9 +14,10 @@ interface VolumePickerProps {
   books: BookMeta[];
   onOpen: (book: BookMeta) => void;
   onClose: () => void;
+  onManage: () => void;
 }
 
-export function VolumePicker({ open, title, books, onOpen, onClose }: VolumePickerProps) {
+export function VolumePicker({ open, title, books, onOpen, onClose, onManage }: VolumePickerProps) {
   return (
     <Modal
       open={open}
@@ -27,8 +28,8 @@ export function VolumePicker({ open, title, books, onOpen, onClose }: VolumePick
     >
       <header className="volume-picker__head">
         <div>
-          <span className="eyebrow">VOLUMES</span>
           <h3>{title}</h3>
+          <button className="text-button" type="button" onClick={onManage}>管理各卷</button>
         </div>
         <button className="icon-button" onClick={onClose} aria-label="关闭分卷">
           ×
@@ -37,7 +38,7 @@ export function VolumePicker({ open, title, books, onOpen, onClose }: VolumePick
       <div className="volume-picker__list">
         {books.map((book, index) => (
           <button key={book.id} className="volume-picker__item" onClick={() => onOpen(book)}>
-            <span className="volume-picker__number">{String(index + 1).padStart(2, "0")}</span>
+            <span className="volume-picker__number">{String(book.volumeIndex ?? index + 1).padStart(2, "0")}</span>
             <span className="volume-picker__title">{volumeLabel(title, book.title)}</span>
           </button>
         ))}

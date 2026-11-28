@@ -7,7 +7,7 @@ import { Icon } from "./Icons";
 import { IS_ANDROID } from "../lib/platform";
 
 interface FullShelfProps {
-  books: (BookMeta & { progress?: Progress })[];
+  books: (BookMeta & { progress?: Progress; members: BookMeta[] })[];
   query: string;
   onQueryChange: (value: string) => void;
   categories: Category[];
@@ -63,7 +63,8 @@ export function FullShelf({
     ? baseBooks.filter(
         (book) =>
           book.title.toLowerCase().includes(normalized) ||
-          book.author.toLowerCase().includes(normalized),
+          book.author.toLowerCase().includes(normalized) ||
+          book.members.some((member) => member.title.toLowerCase().includes(normalized)),
       )
     : baseBooks;
   const [layout, setLayout] = useState<"grid" | "list">(() => {
@@ -219,7 +220,7 @@ export function FullShelf({
             const percent = book.progress?.percent ?? 0;
             return (
               <article
-                key={book.id}
+                key={book.members.length > 1 ? `group:${book.groupId}` : book.id}
                 className="shelf-tile"
                 role="button"
                 tabIndex={0}
@@ -233,7 +234,7 @@ export function FullShelf({
               >
                 <div className="shelf-tile__cover">
                   <BookCover title={book.title} author={book.author} cover={book.cover} size="large" />
-                  <div className="shelf-tile__actions">
+                  {book.members.length === 1 ? <div className="shelf-tile__actions">
                     <button
                       type="button"
                       className="shelf-tile__action"
@@ -273,7 +274,7 @@ export function FullShelf({
                     >
                       <Icon name="trash" size={14} />
                     </button>
-                  </div>
+                  </div> : null}
                 </div>
                 <div className="shelf-tile__info">
                   <h3>{book.title}</h3>
@@ -303,7 +304,7 @@ export function FullShelf({
               book.format === "txt" ? "TXT" : book.format === "pdf" ? "PDF" : "EPUB";
             return (
               <article
-                key={book.id}
+                key={book.members.length > 1 ? `group:${book.groupId}` : book.id}
                 className="shelf-row"
                 role="button"
                 tabIndex={0}
@@ -335,7 +336,7 @@ export function FullShelf({
                     <span>{formatBytes(book.size)}</span>
                   </div>
                 </div>
-                <div className="shelf-row__actions">
+                {book.members.length === 1 ? <div className="shelf-row__actions">
                   <button
                     type="button"
                     className="shelf-row__action"
@@ -375,7 +376,7 @@ export function FullShelf({
                   >
                     <Icon name="trash" size={15} />
                   </button>
-                </div>
+                </div> : null}
               </article>
             );
           })}

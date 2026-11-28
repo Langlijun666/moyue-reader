@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BookMeta, BookRecord, Progress, ReaderSettings } from "./types";
+import type { BookMeta, BookRecord, Progress, ReaderSettings, VolumeIdentity } from "./types";
 import {
   deleteBook,
   getBackground,
@@ -12,7 +12,8 @@ import {
   restoreBook,
   trashBook,
 } from "./lib/db";
-import { inspectEpub } from "./lib/epub";
+import { inspectEpub, sha256Hex } from "./lib/epub";
+import { findDerivedBook } from "./lib/derivedBook";
 import { EPUB_SPLIT_BYTES, splitOversizedEpub } from "./lib/epubSplit";
 import { inspectPdf } from "./lib/pdf";
 import { mobiToEpubFile } from "./lib/mobi";
@@ -65,15 +66,11 @@ const AUTO_BACKUP_KEY = "moyue.backup.auto.v1";
 const AUTO_BACKUP_INTERVAL = 24 * 60 * 60 * 1000;
 const APP_VERSION = "0.33.3";
 
-function volumeGroupKey(book: BookMeta): string {
-  if (book.groupId) return book.groupId;
-  const match = book.title.match(/^(.*?)\s*卷\s*\d+/);
-  return match ? `legacy:${match[1].trim()}` : `book:${book.id}`;
-}
-
-function volumeBaseTitle(book: BookMeta): string {
-  const match = book.title.match(/^(.*?)\s*卷\s*\d+/);
-  return book.groupTitle || match?.[1]?.trim() || book.title;
+function compareBooks(a: BookMeta, b: BookMeta, sort: LibrarySort): number {
+  if (sort === "author") return a.author.localeCompare(b.author, "zh-CN");
+  if (sort === "series") return (a.series || "未分组").localeCompare(b.series || "未分组", "zh-CN");
+  if (sort === "added") return b.addedAt - a.addedAt;
+  return b.lastOpenedAt - a.lastOpenedAt;
 }
 
 export default function App() {
@@ -129,6 +126,7 @@ export default function App() {
   const hasOverlay =
     Boolean(active) ||
     onlineLibraryOpen ||
+    Boolean(volumePicker) ||
     libraryManagerOpen ||
     categoryManagerOpen ||
     Boolean(assignBook) ||
@@ -141,6 +139,7 @@ export default function App() {
   const backStateRef = useRef({
     active: false,
     onlineLibraryOpen: false,
+    volumePicker: false,
     libraryManagerOpen: false,
     categoryManagerOpen: false,
     assignBook: false,
@@ -154,6 +153,7 @@ export default function App() {
   backStateRef.current = {
     active: Boolean(active),
     onlineLibraryOpen,
+    volumePicker: Boolean(volumePicker),
     libraryManagerOpen,
     categoryManagerOpen,
     assignBook: Boolean(assignBook),
@@ -278,6 +278,10 @@ export default function App() {
       window.dispatchEvent(event);
       if (event.defaultPrevented) return;
       const state = backStateRef.current;
+      if (state.volumePicker) {
+        setVolumePicker(null);
+        return;
+      }
       if (state.active) {
         setActive(null);
         return;
@@ -395,56 +399,53 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, fullShelf]);
 
+  const sortedLibrary = useMemo(
+    () => [...library].sort((a, b) => compareBooks(a, b, sortBy)),
+    [library, sortBy],
+  );
   const shelf = useMemo(() => {
-    const sorted = [...library];
-    if (sortBy === "author") {
-      sorted.sort((a, b) => a.author.localeCompare(b.author, "zh-CN"));
-    } else if (sortBy === "series") {
-      sorted.sort((a, b) =>
-        (a.series || "未分组").localeCompare(b.series || "未分组", "zh-CN"),
-      );
-    } else if (sortBy === "added") {
-      sorted.sort((a, b) => b.addedAt - a.addedAt);
-    } else {
-      sorted.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
-    }
-
-    const grouped = new Map<string, (BookMeta & { progress?: Progress })[]>();
-    for (const book of sorted) {
-      const key = volumeGroupKey(book);
+    const grouped = new Map<string, BookMeta[]>();
+    for (const book of library) {
+      const key = book.groupId ? `group:${book.groupId}` : `book:${book.id}`;
       const list = grouped.get(key);
-      if (list) list.push({ ...book, progress: progressMap[book.id] });
-      else grouped.set(key, [{ ...book, progress: progressMap[book.id] }]);
+      if (list) list.push(book);
+      else grouped.set(key, [book]);
     }
 
     return [...grouped.values()]
       .map((books) => {
-        const representative = [...books].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)[0];
-        if (books.length < 2) return representative;
-        const groupKey = volumeGroupKey(representative);
+        const representative = books.reduce((a, b) => a.lastOpenedAt >= b.lastOpenedAt ? a : b);
+        const hasVolumes = books.length > 1;
         return {
           ...representative,
-          title: volumeBaseTitle(representative),
-          groupTitle: volumeBaseTitle(representative),
-          groupId: groupKey,
+          title: hasVolumes ? representative.groupTitle || representative.title : representative.title,
+          addedAt: books.reduce((latest, book) => Math.max(latest, book.addedAt), representative.addedAt),
+          progress: progressMap[representative.id],
           volumeCount: books.length,
+          members: books,
         };
       })
-      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+      .sort((a, b) => compareBooks(a, b, sortBy));
   }, [library, progressMap, sortBy]);
+
+  const shelfAssignments = useMemo(
+    () => Object.fromEntries(shelf.map(({ id, members }) => [
+      id,
+      [...new Set(members.flatMap((book) => categoryData.assignments[book.id] ?? []))],
+    ])),
+    [categoryData.assignments, shelf],
+  );
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const category of categoryData.categories) counts[category.id] = 0;
-    const bookIds = new Set(library.map((book) => book.id));
-    for (const [bookId, categoryIds] of Object.entries(categoryData.assignments)) {
-      if (!bookIds.has(bookId)) continue;
+    for (const categoryIds of Object.values(shelfAssignments)) {
       for (const categoryId of categoryIds) {
         if (categoryId in counts) counts[categoryId] += 1;
       }
     }
     return counts;
-  }, [categoryData, library]);
+  }, [categoryData.categories, shelfAssignments]);
 
   const importFile = useCallback(
     async (
@@ -454,6 +455,7 @@ export default function App() {
         skipExisting?: boolean;
         silent?: boolean;
         coverUrl?: string;
+        volume?: VolumeIdentity;
       } = {},
     ): Promise<"added" | "updated" | "skipped" | "failed"> => {
       const openAfter = options.open ?? true;
@@ -470,7 +472,7 @@ export default function App() {
       setBusy(true);
       let usedOriginal = false;
       try {
-        if (/\.epub$/i.test(file.name) && file.size > EPUB_SPLIT_BYTES) {
+        if (!options.volume && /\.epub$/i.test(file.name) && file.size > EPUB_SPLIT_BYTES) {
           if (!silent) setToast("文件较大，正在检查是否可以安全分卷…");
           try {
             const volumes = await splitOversizedEpub(file);
@@ -478,21 +480,29 @@ export default function App() {
               const records: BookRecord[] = [];
               const now = Date.now();
               for (const volume of volumes) {
-                const info = await inspectEpub(volume.data, volume.name);
-                if (libraryRef.current.some((book) => book.id === info.id)) continue;
+                const info = await inspectEpub(volume.data, volume.name, volume.identity.sourceKey);
+                const existing = await findDerivedBook(
+                  libraryRef.current, volume.identity.sourceKey, info, volume.data, volume.identity,
+                );
+                if (existing?.sourceKey && !existing.deletedAt) continue;
                 records.push({
                   ...info,
+                  ...existing,
+                  ...volume.identity,
+                  id: existing?.id ?? volume.identity.sourceKey,
                   fileName: volume.name,
                   size: volume.data.byteLength,
-                  addedAt: now,
+                  addedAt: existing?.addedAt ?? now,
                   lastOpenedAt: now,
                   data: volume.data,
+                  deletedAt: undefined,
                 });
               }
               if (!records.length) return "skipped";
               await putBooks(records);
               const ids = new Set(records.map(({ id }) => id));
               setLibrary((books) => [...records.map(stripData), ...books.filter((book) => !ids.has(book.id))]);
+              setDeletedBooks((books) => books.filter((book) => !ids.has(book.id)));
               if (openAfter) setActive(records[0]);
               if (!silent) setToast(`已将 ${records.length} 卷加入书架`);
               return "added";
@@ -502,9 +512,14 @@ export default function App() {
           }
           usedOriginal = true;
         }
-        const sourceFile = /\.(mobi|azw3)$/i.test(file.name)
-          ? await mobiToEpubFile(await file.arrayBuffer(), file.name)
-          : file;
+        const mobiData = /\.(mobi|azw3)$/i.test(file.name) ? await file.arrayBuffer() : undefined;
+        const sourceKey = options.volume?.sourceKey ?? (mobiData ? `mobi-${await sha256Hex(mobiData)}` : undefined);
+        const known = sourceKey && libraryRef.current.find((book) => book.sourceKey === sourceKey);
+        if (known) {
+          if (openAfter && !options.skipExisting) setActive(await getBook(known.id) ?? null);
+          return "skipped";
+        }
+        const sourceFile = mobiData ? await mobiToEpubFile(mobiData, file.name) : file;
         const data = await sourceFile.arrayBuffer();
         const format = formatFromFileName(sourceFile.name);
         const info =
@@ -512,19 +527,26 @@ export default function App() {
             ? await inspectTxt(data, sourceFile.name)
             : format === "pdf"
               ? await inspectPdf(data, sourceFile.name)
-              : await inspectEpub(data, sourceFile.name);
-        const existing = libraryRef.current.find((book) => book.id === info.id);
-        if (existing && options.skipExisting) {
+              : await inspectEpub(data, sourceFile.name, sourceKey);
+        const existing = sourceKey
+          ? await findDerivedBook(libraryRef.current, sourceKey, info, data, options.volume)
+          : libraryRef.current.find((book) => book.id === info.id);
+        if (existing && options.skipExisting && !sourceKey) {
           return "skipped";
         }
         const now = Date.now();
         const record: BookRecord = {
           ...info,
+          ...(sourceKey ? existing : undefined),
+          ...options.volume,
+          id: existing?.id ?? sourceKey ?? info.id,
+          sourceKey,
           fileName: sourceFile.name,
           size: sourceFile.size,
           addedAt: existing?.addedAt ?? now,
           lastOpenedAt: now,
           data,
+          deletedAt: undefined,
         };
         if (!record.cover && options.coverUrl) {
           try {
@@ -546,6 +568,7 @@ export default function App() {
         }
         await putBook(record);
         setLibrary((books) => [stripData(record), ...books.filter((book) => book.id !== record.id)]);
+        if (existing?.deletedAt) setDeletedBooks((books) => books.filter((book) => book.id !== record.id));
         if (openAfter) setActive(record);
         if (!silent) {
           setToast(usedOriginal
@@ -900,12 +923,12 @@ export default function App() {
   };
 
   const openBook = async (book: BookMeta) => {
-    const key = volumeGroupKey(book);
-    if (key && (book.volumeCount ?? 0) > 1) {
+    if (book.groupId && (book.volumeCount ?? 0) > 1) {
       const volumes = library
-        .filter((item) => volumeGroupKey(item) === key)
-        .sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
-      setVolumePicker({ title: volumeBaseTitle(book), books: volumes });
+        .filter((item) => item.groupId === book.groupId)
+        .sort((a, b) => (a.volumeIndex ?? Infinity) - (b.volumeIndex ?? Infinity) ||
+          a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
+      setVolumePicker({ title: book.groupTitle || book.title, books: volumes });
       return;
     }
     await openBookDirect(book);
@@ -1233,8 +1256,8 @@ export default function App() {
           <OnlineLibrary
             open
             onClose={() => setOnlineLibraryOpen(false)}
-            onImport={async (file, open = true, coverUrl) => {
-              const result = await importFile(file, { open, coverUrl });
+            onImport={async (file, open = true, coverUrl, volume) => {
+              const result = await importFile(file, { open, coverUrl, volume });
               if (result === "failed") throw new Error(`《${file.name}》未能保存到书库`);
             }}
           />
@@ -1272,7 +1295,7 @@ export default function App() {
             query={query}
             onQueryChange={setQuery}
             categories={categoryData.categories}
-            assignments={categoryData.assignments}
+            assignments={shelfAssignments}
             categoryCounts={categoryCounts}
             viewMode={viewMode}
             selectedCategoryId={selectedCategoryId}
@@ -1417,7 +1440,8 @@ export default function App() {
       <ChangelogDialog open={changelogOpen} onClose={() => setChangelogOpen(false)} />
 
       <LibraryManager
-        open={libraryManagerOpen}        books={shelf}
+        open={libraryManagerOpen}
+        books={sortedLibrary}
         deletedBooks={deletedBooks}
         categories={categoryData.categories}
         assignments={categoryData.assignments}
@@ -1448,6 +1472,10 @@ export default function App() {
           void openBookDirect(book);
         }}
         onClose={() => setVolumePicker(null)}
+        onManage={() => {
+          setVolumePicker(null);
+          setLibraryManagerOpen(true);
+        }}
       />
 
       <SponsorDialog

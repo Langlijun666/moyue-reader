@@ -1,4 +1,4 @@
-import ePub from "epubjs";
+import ePub, { type Book } from "epubjs";
 import type { BookFormat } from "../types";
 import { parseBookFileName } from "./filename";
 
@@ -11,11 +11,42 @@ export interface InspectedBook {
   cover?: string;
 }
 
-export async function inspectEpub(data: ArrayBuffer, fileName: string): Promise<InspectedBook> {
-  const book = ePub();
+export function closeEpub(book: Book | null | undefined): void {
   try {
-    await book.open(data.slice(0));
-    await book.ready;
+    book?.destroy();
+  } catch {
+    // epub.js can throw while tearing down a partially loaded book.
+  }
+}
+
+export async function openEpub(data: ArrayBuffer, signal?: AbortSignal): Promise<Book> {
+  if (signal?.aborted) throw signal.reason ?? new DOMException("EPUB 已关闭", "AbortError");
+  const book = ePub();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    const interrupted = new Promise<never>((_, reject) => {
+      abort = () => reject(signal?.reason ?? new DOMException("EPUB 已关闭", "AbortError"));
+      signal?.addEventListener("abort", abort, { once: true });
+      timer = setTimeout(() => reject(new Error("EPUB 初始化超时")), 45_000);
+    });
+    await Promise.race([
+      book.open(data.slice(0)).then(() => Promise.all([book.ready, book.opened])),
+      interrupted,
+    ]);
+    return book;
+  } catch (error) {
+    closeEpub(book);
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
+  }
+}
+
+export async function inspectEpub(data: ArrayBuffer, fileName: string, id?: string): Promise<InspectedBook> {
+  const book = await openEpub(data);
+  try {
     const metadata = await book.loaded.metadata;
     let cover: string | undefined;
 
@@ -30,7 +61,7 @@ export async function inspectEpub(data: ArrayBuffer, fileName: string): Promise<
 
     const fallback = parseBookFileName(fileName);
     return {
-      id: await sha256Hex(data),
+      id: id ?? await sha256Hex(data),
       title: cleanText(metadata.title) || fallback.title || "未命名书籍",
       author: cleanText(metadata.creator) || fallback.author || "未知作者",
       format: "epub",
@@ -38,11 +69,7 @@ export async function inspectEpub(data: ArrayBuffer, fileName: string): Promise<
       cover,
     };
   } finally {
-    try {
-      book.destroy();
-    } catch {
-      // epub.js can throw while tearing down a partially loaded book.
-    }
+    closeEpub(book);
   }
 }
 

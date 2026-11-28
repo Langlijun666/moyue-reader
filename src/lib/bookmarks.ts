@@ -6,6 +6,7 @@ export interface Bookmark {
   createdAt: number;
   href?: string;
   offset?: number;
+  txtLayout?: number;
 }
 
 export const BOOKMARK_STORAGE_KEY = "moyue.bookmarks.v1";

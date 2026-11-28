@@ -1,5 +1,7 @@
 import JSZip from "jszip";
 import { BOOK_MAX_BYTES } from "./constants";
+import { sha256Hex } from "./epub";
+import type { VolumeIdentity } from "../types";
 
 export const EPUB_SPLIT_BYTES = 120 * 1024 * 1024;
 const VOLUME_OPF = "EPUB/moyue-volume.opf";
@@ -8,6 +10,7 @@ const VOLUME_NAV = "EPUB/moyue-volume-nav.xhtml";
 export interface SplitEpubVolume {
   name: string;
   data: ArrayBuffer;
+  identity: VolumeIdentity;
 }
 
 interface NavEntry {
@@ -210,7 +213,8 @@ export async function splitOversizedEpub(
   maxBytes = EPUB_SPLIT_BYTES,
 ): Promise<SplitEpubVolume[]> {
   if (file.size <= maxBytes) return [];
-  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const source = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(source);
   const opfPath = await findOpfPath(zip);
   const opfDir = directory(opfPath);
   const opfFile = zip.file(opfPath);
@@ -241,7 +245,9 @@ export async function splitOversizedEpub(
   }
 
   const baseName = file.name.replace(/\.epub$/i, "");
+  const groupId = `split-${await sha256Hex(source)}`;
   const volumes: SplitEpubVolume[] = [];
+  let start = 0;
   for (let index = 0; index < groups.length; index += 1) {
     const hrefs = groups[index];
     const chapters = hrefs.map((entry) => entry.href);
@@ -291,7 +297,17 @@ export async function splitOversizedEpub(
     if (data.byteLength >= file.size || data.byteLength > BOOK_MAX_BYTES) return [];
     const packed = await JSZip.loadAsync(data);
     if (!outputPaths.every((path) => packed.file(path))) return [];
-    volumes.push({ name: `${baseName} 卷${String(index + 1).padStart(2, "0")}.epub`, data });
+    volumes.push({
+      name: `${baseName} 卷${String(index + 1).padStart(2, "0")}.epub`,
+      data,
+      identity: {
+        sourceKey: `${groupId}-${start}-${chapters.length}`,
+        groupId,
+        groupTitle: title,
+        volumeIndex: index + 1,
+      },
+    });
+    start += chapters.length;
   }
   return volumes;
 }

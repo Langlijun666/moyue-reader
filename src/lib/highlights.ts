@@ -10,6 +10,7 @@ export interface Highlight {
   note: string;
   createdAt: number;
   updatedAt: number;
+  txtLayout?: number;
 }
 
 export const HIGHLIGHT_COLORS: {
