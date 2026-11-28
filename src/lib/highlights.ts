@@ -23,11 +23,11 @@ export const HIGHLIGHT_COLORS: {
   { id: "blue", label: "蓝色", fill: "#7f9fc4" },
 ];
 
-const KEY = "moyue.highlights.v1";
+export const HIGHLIGHT_STORAGE_KEY = "moyue.highlights.v1";
 
 export function loadHighlightsMap(): Record<string, Highlight[]> {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(HIGHLIGHT_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, Highlight[]>;
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -38,7 +38,7 @@ export function loadHighlightsMap(): Record<string, Highlight[]> {
 
 export function saveHighlightsMap(map: Record<string, Highlight[]>): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(map));
+    localStorage.setItem(HIGHLIGHT_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // Highlights are optional; reading must not depend on them.
   }
@@ -46,7 +46,7 @@ export function saveHighlightsMap(map: Record<string, Highlight[]>): void {
 
 export function loadHighlights(bookId: string): Highlight[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(HIGHLIGHT_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Record<string, Highlight[]>;
     const list = parsed?.[bookId];
@@ -66,10 +66,10 @@ export function loadHighlights(bookId: string): Highlight[] {
 
 export function saveHighlights(bookId: string, highlights: Highlight[]): void {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(HIGHLIGHT_STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as Record<string, Highlight[]>) : {};
     parsed[bookId] = highlights;
-    localStorage.setItem(KEY, JSON.stringify(parsed));
+    localStorage.setItem(HIGHLIGHT_STORAGE_KEY, JSON.stringify(parsed));
   } catch {
     // Highlights are optional; reading must not depend on them.
   }

@@ -1,16 +1,30 @@
 # 墨阅 · Moyue
 
-一个安静、本地优先的桌面 EPUB / TXT 阅读器，带书架分类、在线书城和本地音乐播放。
+墨阅是一款本地优先的电子书阅读器，支持 EPUB、TXT、PDF、MOBI 和 AZW3。可以整理书架、记录进度、标记笔记，也可以在 Windows 上播放本地音乐和听书。
 
 没有账号，没有云端同步。书籍、阅读进度、分类和音乐都留在这台电脑上。
 
 ## 下载
 
-Windows 10/11 安装包：[GitHub Releases](https://github.com/Langlijun666/moyue-reader/releases)
+### Windows 10/11 · x64
 
-Android：[手机版官网](https://langlijun666.github.io/moyue-android/) · [GitHub Releases](https://github.com/Langlijun666/moyue-android/releases)
+| 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
+| --- | --- | --- | --- |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.6](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.6) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.6_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.6](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.6) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.6_x64-setup.exe) |
 
-安装包当前未做代码签名，Windows SmartScreen 可能提示「未知发布者」；选择「更多信息」→「仍要运行」即可。
+两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
+
+Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
+
+### 0.34.6 更新
+
+- 导入在文件成功写入书库后才显示完成。
+- 恢复前的备份会包含回收站。恢复中断或写入失败时，已开始的更改会回滚。
+- 手动、自动和恢复前备份按时间一起保留最近 8 份。
+- 大型 EPUB 先检查分卷后的正文顺序和相关资源。无法安全分卷时，尝试导入原 EPUB。
+
+完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ![安装程序](docs/installer.png)
 
@@ -43,10 +57,10 @@ Windows 非管理员无法创建符号链接，脚本会在失败后改用 Gradl
 - **TXT 纯文本**：自动识别 UTF-8 / UTF-16 / GBK 编码，识别章节标题，并过滤作者更新说明
 - **文件名识别**：从 `书名_作者.txt`、`书名 - 作者.txt`、`《书名》作者.txt` 等文件名自动提取书名和作者
 - **本地书库**：使用 IndexedDB 保存书籍文件，重启后仍然可读；支持 EPUB / TXT / PDF / MOBI / AZW3，支持从资源管理器直接拖入
-- **书库管理**：批量导入、文件夹监视、重复检测、系列分组、批量添加 / 移除分类、批量删除 / 换封面、按作者和系列排序；删除进入回收站，30 天内可恢复
-- **在线书城（Online 版）**：左侧「书城」可浏览线上书城热榜、搜索书名、查看简介，整本下载为 TXT 并自动补全封面；另含 Project Gutenberg 公版书
+- **书库管理**：批量导入、文件夹监视、重复提示、系列分组、批量分类与换封面。通过书库管理移入回收站的书可在 30 天内恢复
+- **在线书城（Online 版）**：可浏览、搜索并下载第三方书目，包含线上书城、Project Gutenberg 公版书和轻小说文库
 - **自动更新**：启动静默检查、后台下载，下载完成后提示重启；支持跳过版本，更新包带签名校验
-- **国内镜像**：更新包和离线语音支持 GitHub 主源、阿里云 OSS 备用源
+- **下载镜像**：Windows 安装包同时发布到 GitHub Releases 和阿里云 OSS
 - **错误报告**：本地记录崩溃和异常，错误页面可重新加载、导出诊断；设置中可反馈问题或功能建议
 - **内置更新日志**：软件内查看当前版本和历史更新内容，更新后首次启动自动显示
 - **书库备份**：手动备份 / 每天自动备份，保留最近 8 份；支持从 ZIP 恢复书籍、封面、进度、分类、书签、划线笔记、阅读统计、主题、字体和背景
@@ -138,7 +152,7 @@ Windows 非管理员无法创建符号链接，脚本会在失败后改用 Gradl
 
 ### Windows（主要支持平台）
 
-- Node.js 20+
+- Node.js 22.13+（22.x）或 24+
 - Rust stable
 - Visual Studio C++ Build Tools，勾选「使用 C++ 的桌面开发」
 - WebView2 Runtime（Windows 10/11 通常已预装）
@@ -151,7 +165,7 @@ Windows 非管理员无法创建符号链接，脚本会在失败后改用 Gradl
 ## 本地开发
 
 ```bash
-npm install
+npm ci
 npm run tauri:dev
 ```
 
@@ -159,12 +173,14 @@ npm run tauri:dev
 
 ```bash
 npm run build
+npm run build:online
 ```
 
 构建桌面应用：
 
 ```bash
 npm run tauri:build
+npm run tauri:build:online
 ```
 
 生成安装包需要在系统中安装 Tauri 的打包依赖（Windows 通常是 NSIS / WiX）。
@@ -197,7 +213,7 @@ npm run tauri:build
 
 ## 数据保存位置
 
-应用不会把书籍和阅读数据上传到网络。
+书籍和阅读数据保存在本机。Online 书城、检查更新和下载离线语音需要联网。
 
 - WebView2 应用数据（书库、进度、分类、设置）：
   `%LOCALAPPDATA%\com.moyue.reader\EBWebView`
@@ -208,6 +224,8 @@ npm run tauri:build
 - 应用安装目录：
   `%LOCALAPPDATA%\Moyue`
 
+Online 版使用独立的应用标识 `com.moyue.reader.online`。
+
 把歌曲文件放进音乐文件夹，打开音乐面板后点「刷新」即可。
 
 
@@ -216,10 +234,11 @@ npm run tauri:build
 
 ## 书城（Online 版）
 
-Online 版的左侧导航多一个「书城」，和书架共用同一条导航栏。书城有两个来源，可以在顶部切换：
+Online 版可从左侧导航打开「书城」，并在顶部切换三个来源。
 
 - **线上书城**：玄幻、仙侠、都市、历史等 16 个分类，按分类翻页浏览；也可以按完整书名搜索（站点不支持模糊搜索）。
 - **公版书**：Project Gutenberg 的 OPDS 目录，直接下载公版 EPUB。
+- **轻小说文库**：浏览目录和榜单、搜索书名并下载 EPUB。
 
 选中一本书可以「下载并阅读」或「只放进书架」：
 
@@ -264,11 +283,12 @@ Online 版的左侧导航多一个「书城」，和书架共用同一条导航�
 在「软件设置 → 书库备份」中：
 
 - **立即备份**：生成一个包含书籍文件、封面、进度、分类、书签、划线笔记、阅读统计、主题、字体和背景的 ZIP
-- **自动备份**：每天首次打开时自动备份一次，保留最近 8 份
+- **自动备份**：桌面版启动且书架有书时会尝试备份。距离上次成功备份超过 24 小时才会再执行。手动、自动和恢复前备份按时间一起保留最近 8 份
 - **恢复备份**：选择 `.zip` 备份文件恢复
-  - 恢复前会先自动备份当前书库
+  - 恢复前会备份当前书库，包括回收站里的书籍
   - 采用合并方式，不会删除备份中没有的现有书籍
   - 同一本书会以备份中的版本为准
+  - 恢复中途失败会回滚。若应用在恢复途中退出，下次启动会先处理未完成的恢复
 
 备份保存在：
 

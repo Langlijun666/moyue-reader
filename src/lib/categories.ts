@@ -9,11 +9,11 @@ export interface CategoryData {
   assignments: Record<string, string[]>;
 }
 
-const STORAGE_KEY = "moyue.categories.v1";
+export const CATEGORY_STORAGE_KEY = "moyue.categories.v1";
 
 export function loadCategoryData(): CategoryData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(CATEGORY_STORAGE_KEY);
     if (!raw) return { categories: [], assignments: {} };
     const parsed = JSON.parse(raw) as Partial<CategoryData>;
     const categories = Array.isArray(parsed.categories)
@@ -47,7 +47,7 @@ export function loadCategoryData(): CategoryData {
 
 export function saveCategoryData(data: CategoryData): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(CATEGORY_STORAGE_KEY, JSON.stringify(data));
   } catch {
     // Categories are optional; reading must not depend on them.
   }

@@ -8,11 +8,11 @@ export interface Bookmark {
   offset?: number;
 }
 
-const KEY = "moyue.bookmarks.v1";
+export const BOOKMARK_STORAGE_KEY = "moyue.bookmarks.v1";
 
 export function loadBookmarksMap(): Record<string, Bookmark[]> {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(BOOKMARK_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, Bookmark[]>;
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -23,7 +23,7 @@ export function loadBookmarksMap(): Record<string, Bookmark[]> {
 
 export function saveBookmarksMap(map: Record<string, Bookmark[]>): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(map));
+    localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // Bookmarks are optional; reading must not depend on them.
   }
@@ -31,7 +31,7 @@ export function saveBookmarksMap(map: Record<string, Bookmark[]>): void {
 
 export function loadBookmarks(bookId: string): Bookmark[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(BOOKMARK_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Record<string, Bookmark[]>;
     const list = parsed?.[bookId];
@@ -51,10 +51,10 @@ export function loadBookmarks(bookId: string): Bookmark[] {
 
 export function saveBookmarks(bookId: string, bookmarks: Bookmark[]): void {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(BOOKMARK_STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as Record<string, Bookmark[]>) : {};
     parsed[bookId] = bookmarks;
-    localStorage.setItem(KEY, JSON.stringify(parsed));
+    localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify(parsed));
   } catch {
     // Bookmarks are optional; reading must not depend on them.
   }

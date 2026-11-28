@@ -1,4 +1,9 @@
 import JSZip from "jszip";
+import { BOOK_MAX_BYTES } from "./constants";
+
+export const EPUB_SPLIT_BYTES = 120 * 1024 * 1024;
+const VOLUME_OPF = "EPUB/moyue-volume.opf";
+const VOLUME_NAV = "EPUB/moyue-volume-nav.xhtml";
 
 export interface SplitEpubVolume {
   name: string;
@@ -35,7 +40,7 @@ function escapeXml(value: string): string {
 }
 
 function normalizePath(base: string, href: string): string {
-  const parts = `${base}/${href}`.split("/");
+  const parts = (href.startsWith("/") ? href : `${base}/${href}`).split("/");
   const output: string[] = [];
   for (const part of parts) {
     if (!part || part === ".") continue;
@@ -46,7 +51,21 @@ function normalizePath(base: string, href: string): string {
 }
 
 function parseXml(text: string): Document {
-  return new DOMParser().parseFromString(text, "application/xml");
+  const document = new DOMParser().parseFromString(text, "application/xml");
+  if (document.querySelector("parsererror")) throw new Error("EPUB 包含无法解析的 XML");
+  return document;
+}
+
+function directory(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
+
+function cssReferences(css: string): string[] {
+  const content = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  return [
+    ...Array.from(content.matchAll(/url\(\s*['"]?([^'")]+)/gi), (match) => match[1]),
+    ...Array.from(content.matchAll(/@import\s*['"]([^'"]+)['"]/gi), (match) => match[1]),
+  ];
 }
 
 function textOf(element: Element | null | undefined): string {
@@ -85,32 +104,36 @@ function navEntries(document: Document): NavEntry[] {
   return entries;
 }
 
-async function findNavEntries(zip: JSZip, opfPath: string): Promise<NavEntry[]> {
-  const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/")) : "";
-  const opfText = await zip.file(opfPath)?.async("text");
-  if (opfText) {
-    const opf = parseXml(opfText);
-    const items = [...opf.querySelectorAll("item")];
-    const navItem = items.find((item) => item.getAttribute("properties")?.includes("nav"));
-    const ncxItem = items.find((item) => item.getAttribute("media-type") === "application/x-dtbncx+xml");
-    if (navItem?.getAttribute("href")) {
-      const navPath = normalizePath(opfDir, navItem.getAttribute("href")!);
-      const navText = await zip.file(navPath)?.async("text");
-      if (navText) {
-        const entries = navEntries(parseXml(navText));
-        if (entries.length) return entries;
+async function findNavEntries(zip: JSZip, opfDir: string, items: Element[]): Promise<NavEntry[]> {
+  const navHref = items.find((item) => item.getAttribute("properties")?.split(/\s+/).includes("nav"))
+    ?.getAttribute("href");
+  if (navHref) {
+    const navPath = normalizePath(opfDir, navHref);
+    const navText = await zip.file(navPath)?.async("text");
+    if (navText) {
+      const entries = navEntries(parseXml(navText));
+      if (entries.length) {
+        return entries.map((entry) => ({
+          ...entry,
+          href: normalizePath(directory(navPath), entry.href),
+        }));
       }
     }
-    if (ncxItem?.getAttribute("href")) {
-      const ncxPath = normalizePath(opfDir, ncxItem.getAttribute("href")!);
-      const ncxText = await zip.file(ncxPath)?.async("text");
-      if (ncxText) {
-        const document = parseXml(ncxText);
-        return [...document.querySelectorAll("navPoint")].map((point) => ({
-          href: point.querySelector("content")?.getAttribute("src") ?? "",
+  }
+  const ncxHref = items.find((item) => item.getAttribute("media-type") === "application/x-dtbncx+xml")
+    ?.getAttribute("href");
+  if (ncxHref) {
+    const ncxPath = normalizePath(opfDir, ncxHref);
+    const ncxText = await zip.file(ncxPath)?.async("text");
+    if (ncxText) {
+      const document = parseXml(ncxText);
+      return [...document.querySelectorAll("navPoint")].flatMap((point) => {
+        const href = point.querySelector("content")?.getAttribute("src");
+        return href ? [{
+          href: normalizePath(directory(ncxPath), href),
           label: textOf(point.querySelector("navLabel")),
-        })).filter((entry) => entry.href);
-      }
+        }] : [];
+      });
     }
   }
   return [];
@@ -135,127 +158,139 @@ function makeGroups(entries: NavEntry[], spine: string[]): NavEntry[][] {
   return groups;
 }
 
-async function collectAssets(zip: JSZip, href: string, baseDir: string): Promise<Set<string>> {
-  const file = zip.file(href);
-  if (!file) return new Set();
+async function collectAssets(zip: JSZip, chapters: string[]): Promise<Set<string>> {
+  const visited = new Set(chapters);
   const assets = new Set<string>();
-  const queue: { ref: string; base: string }[] = [];
-  try {
-    const document = parseXml(await file.async("text"));
-    for (const element of document.querySelectorAll("*")) {
-      for (const attribute of ["src", "href", "xlink:href"]) {
-        const value = element.getAttribute(attribute);
-        if (value) queue.push({ ref: value, base: baseDir });
+  const queue = [...chapters];
+  for (const path of queue) {
+    const file = zip.file(path);
+    if (!file) throw new Error(`EPUB 缺少资源 ${path}`);
+    let refs: string[] = [];
+    if (/\.(?:xhtml|html|svg)$/i.test(path)) {
+      const document = parseXml(await file.async("text"));
+      for (const element of document.querySelectorAll("*")) {
+        if (element.hasAttribute("srcset") || element.hasAttribute("xml:base")) {
+          throw new Error("EPUB 资源引用无法安全分卷");
+        }
+        for (const attribute of ["src", "href", "xlink:href", "poster", "data"]) {
+          const value = element.getAttribute(attribute);
+          if (value) refs.push(value);
+        }
+        refs.push(...cssReferences(element.getAttribute("style") ?? ""));
+        if (element.localName === "style") refs.push(...cssReferences(element.textContent ?? ""));
       }
+    } else if (/\.css$/i.test(path)) {
+      refs = cssReferences(await file.async("text"));
     }
-  } catch {
-    return assets;
-  }
-  while (queue.length) {
-    const item = queue.shift()!;
-    const ref = item.ref.split("#")[0];
-    if (!ref || /^(data:|https?:|mailto:)/.test(ref)) continue;
-    const path = normalizePath(item.base, ref);
-    if (!zip.file(path) || assets.has(path)) continue;
-    assets.add(path);
-    if (path.endsWith(".css")) {
-      const css = await zip.file(path)!.async("text");
-      for (const match of css.matchAll(/url\(\s*['"]?([^'")]+)/g)) {
-        queue.push({ ref: match[1], base: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "" });
-      }
+    for (const reference of refs) {
+      const ref = reference.trim().split("#")[0];
+      if (!ref || /^(?:[\w+.-]+:|\/\/)/.test(ref)) continue;
+      if (ref.startsWith("/")) throw new Error("EPUB 包含绝对资源路径");
+      const asset = normalizePath(directory(path), ref);
+      if (visited.has(asset)) continue;
+      visited.add(asset);
+      assets.add(asset);
+      queue.push(asset);
     }
   }
   return assets;
 }
 
+function volumeHref(path: string, opfDir: string): string {
+  if (opfDir && !path.startsWith(`${opfDir}/`)) throw new Error("EPUB 引用了书包目录外的资源");
+  const href = opfDir ? path.slice(opfDir.length + 1) : path;
+  if (!href || `EPUB/${href}` === VOLUME_OPF || `EPUB/${href}` === VOLUME_NAV) {
+    throw new Error("EPUB 分卷路径发生冲突");
+  }
+  return href;
+}
+
 export async function splitOversizedEpub(
   file: File,
-  maxBytes = 120 * 1024 * 1024,
+  maxBytes = EPUB_SPLIT_BYTES,
 ): Promise<SplitEpubVolume[]> {
   if (file.size <= maxBytes) return [];
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const opfPath = await findOpfPath(zip);
-  const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/")) : "";
-  const opfText = await zip.file(opfPath)!.async("text");
-  const opf = parseXml(opfText);
+  const opfDir = directory(opfPath);
+  const opfFile = zip.file(opfPath);
+  if (!opfFile || zip.file("META-INF/encryption.xml")) return [];
+  const opf = parseXml(await opfFile.async("text"));
+  const items = [...opf.querySelectorAll("manifest > item")];
+  const itemRefs = [...opf.querySelectorAll("spine > itemref")];
+  if (opf.querySelector('[media-overlay], [fallback], itemref[properties], itemref[linear="no"], meta[property^="rendition:"]')) {
+    return [];
+  }
   const title = textOf(opf.querySelector("title")) || "未命名书籍";
   const creator =
     textOf(opf.getElementsByTagName("creator")[0]) ||
     textOf(opf.getElementsByTagName("dc:creator")[0]);
-  const spine = [...opf.querySelectorAll("itemref")]
-    .map((item) => {
-      const id = item.getAttribute("idref");
-      const manifestItem = [...opf.querySelectorAll("item")].find((entry) => entry.getAttribute("id") === id);
-      return manifestItem?.getAttribute("href") ?? "";
-    })
-    .filter(Boolean)
-    .map((href) => normalizePath(opfDir, href));
-  const entries = (await findNavEntries(zip, opfPath)).map((entry) => ({
-    ...entry,
-    href: normalizePath(opfDir, entry.href),
-  }));
+  const spine: string[] = [];
+  for (const item of itemRefs) {
+    const manifestItem = items.find((entry) => entry.getAttribute("id") === item.getAttribute("idref"));
+    const href = manifestItem?.getAttribute("href");
+    if (!href || !/\.(?:xhtml|html)$/i.test(href)) return [];
+    spine.push(normalizePath(opfDir, href));
+  }
+  const entries = await findNavEntries(zip, opfDir, items);
   const groups = makeGroups(entries, spine);
-  if (groups.length < 2) return [];
+  const groupedSpine = groups.flat().map((entry) => entry.href);
+  if (groups.length < 2 || new Set(spine).size !== spine.length ||
+    groupedSpine.length !== spine.length || !groupedSpine.every((href, i) => href === spine[i])) {
+    return [];
+  }
 
   const baseName = file.name.replace(/\.epub$/i, "");
   const volumes: SplitEpubVolume[] = [];
   for (let index = 0; index < groups.length; index += 1) {
-    const group = groups[index];
-    const hrefs: NavEntry[] = [];
-    const seen = new Set<string>();
-    for (const entry of group) {
-      if (!entry.href || seen.has(entry.href)) continue;
-      seen.add(entry.href);
-      hrefs.push(entry);
-    }
-    if (!hrefs.length) continue;
-    const assets = new Set<string>();
-    for (const entry of hrefs) {
-      const dir = entry.href.includes("/") ? entry.href.slice(0, entry.href.lastIndexOf("/")) : "";
-      for (const asset of await collectAssets(zip, entry.href, dir)) assets.add(asset);
-    }
+    const hrefs = groups[index];
+    const chapters = hrefs.map((entry) => entry.href);
+    const assets = await collectAssets(zip, chapters);
     const volumeTitle = `${title} 卷${String(index + 1).padStart(2, "0")} · ${hrefs[0].label.slice(0, 30)}`;
     const output = new JSZip();
     output.file("mimetype", "application/epub+zip", { compression: "STORE" });
     output.file(
       "META-INF/container.xml",
-      '<?xml version="1.0" encoding="utf-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile media-type="application/oebps-package+xml" full-path="EPUB/content.opf"/></rootfiles></container>',
+      `<?xml version="1.0" encoding="utf-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile media-type="application/oebps-package+xml" full-path="${VOLUME_OPF}"/></rootfiles></container>`,
     );
     const manifest: string[] = [
-      '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+      '<item id="nav" href="moyue-volume-nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
     ];
     const spineRefs: string[] = [];
     hrefs.forEach((entry, itemIndex) => {
-      const href = entry.href.startsWith(`${opfDir}/`) ? entry.href.slice(opfDir.length + 1) : entry.href;
+      const href = volumeHref(entry.href, opfDir);
       manifest.push(`<item id="c${itemIndex}" href="${escapeXml(href)}" media-type="application/xhtml+xml"/>`);
       spineRefs.push(`<itemref idref="c${itemIndex}"/>`);
     });
     assets.forEach((asset, assetIndex) => {
-      const href = asset.startsWith(`${opfDir}/`) ? asset.slice(opfDir.length + 1) : asset;
+      const href = volumeHref(asset, opfDir);
       const extension = href.split(".").pop()?.toLowerCase() ?? "";
       manifest.push(`<item id="a${assetIndex}" href="${escapeXml(href)}" media-type="${MEDIA_TYPES[extension] ?? "application/octet-stream"}"/>`);
     });
     const opfOutput = `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">moyue-auto-${index}</dc:identifier><dc:title>${escapeXml(volumeTitle)}</dc:title>${creator ? `<dc:creator>${escapeXml(creator)}</dc:creator>` : ""}<dc:language>zh-CN</dc:language></metadata><manifest>${manifest.join("")}</manifest><spine>${spineRefs.join("")}</spine></package>`;
-    output.file("EPUB/content.opf", opfOutput);
+    output.file(VOLUME_OPF, opfOutput);
     const navItems = hrefs
       .map((entry) => {
-        const href = entry.href.startsWith(`${opfDir}/`) ? entry.href.slice(opfDir.length + 1) : entry.href;
+        const href = volumeHref(entry.href, opfDir);
         return `<li><a href="${escapeXml(href)}">${escapeXml(entry.label)}</a></li>`;
       })
       .join("");
     output.file(
-      "EPUB/nav.xhtml",
+      VOLUME_NAV,
       `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head><body><nav epub:type="toc"><ol>${navItems}</ol></nav></body></html>`,
     );
-    for (const entry of hrefs) {
-      const data = await zip.file(entry.href)?.async("uint8array");
-      if (data) output.file(entry.href, data);
-    }
-    for (const asset of assets) {
-      const data = await zip.file(asset)?.async("uint8array");
-      if (data) output.file(asset, data);
+    const outputPaths = [VOLUME_OPF, VOLUME_NAV];
+    for (const path of [...chapters, ...assets]) {
+      const data = await zip.file(path)?.async("uint8array");
+      if (!data?.length) return [];
+      const outputPath = `EPUB/${volumeHref(path, opfDir)}`;
+      output.file(outputPath, data);
+      outputPaths.push(outputPath);
     }
     const data = await output.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
+    if (data.byteLength >= file.size || data.byteLength > BOOK_MAX_BYTES) return [];
+    const packed = await JSZip.loadAsync(data);
+    if (!outputPaths.every((path) => packed.file(path))) return [];
     volumes.push({ name: `${baseName} 卷${String(index + 1).padStart(2, "0")}.epub`, data });
   }
   return volumes;

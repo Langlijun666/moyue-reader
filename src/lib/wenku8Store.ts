@@ -111,7 +111,7 @@ export interface Wenku8DownloadSource {
 
 export interface Wenku8DownloadHandle {
   sources: Wenku8DownloadSource[];
-  finish: () => Promise<void>;
+  finish: (keepDownload?: boolean) => Promise<void>;
 }
 
 export async function downloadWenku8Epub(
@@ -123,17 +123,19 @@ export async function downloadWenku8Epub(
     (event) => onProgress(event.payload.downloaded, event.payload.total),
   );
   let finished = false;
-  const finish = async () => {
+  const finish = async (keepDownload = false) => {
     if (finished) return;
     finished = true;
     unlisten();
-    await invoke("clear_wenku8_cache").catch(() => undefined);
+    if (!keepDownload) await invoke("clear_wenku8_cache").catch(() => undefined);
   };
   try {
     const path = await invoke<string>("download_wenku8_epub", { url: book.epubUrl });
-    const split = await invoke<Wenku8DownloadSource[]>("split_downloaded_epub", {
-      path,
-    });
+    const split = await invoke<Wenku8DownloadSource[]>("split_downloaded_epub", { path })
+      .catch((error) => {
+        console.warn("原生 EPUB 分卷未通过，保留原 EPUB", error);
+        return [];
+      });
     const sources = split.length
       ? split
       : [{ name: safeFileName(book.title), path }];

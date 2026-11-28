@@ -6,8 +6,8 @@ import type {
   ThemeName,
 } from "../types";
 
-const SETTINGS_KEY = "moyue.settings.v1";
-const PROGRESS_KEY = "moyue.progress.v1";
+export const SETTINGS_KEY = "moyue.settings.v1";
+export const PROGRESS_KEY = "moyue.progress.v1";
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: "paper",

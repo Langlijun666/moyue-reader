@@ -133,11 +133,13 @@ export function Wenku8Store({ onImport }: Wenku8StoreProps) {
       const download = await downloadWenku8Epub(book, (done, total) => {
         setProgress(total > 0 ? done / total : null);
       });
+      let imported = false;
       try {
         for (let index = 0; index < download.sources.length; index += 1) {
           const file = await readWenku8Source(download.sources[index]);
           await onImport(file, openAfter && index === 0);
         }
+        imported = true;
         if (openAfter) {
           setDetail(null);
         } else {
@@ -148,7 +150,7 @@ export function Wenku8Store({ onImport }: Wenku8StoreProps) {
           );
         }
       } finally {
-        await download.finish();
+        await download.finish(!imported);
       }
     } catch (downloadError) {
       setDetailError(

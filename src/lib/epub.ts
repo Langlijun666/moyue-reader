@@ -12,8 +12,9 @@ export interface InspectedBook {
 }
 
 export async function inspectEpub(data: ArrayBuffer, fileName: string): Promise<InspectedBook> {
-  const book = ePub(data.slice(0));
+  const book = ePub();
   try {
+    await book.open(data.slice(0));
     await book.ready;
     const metadata = await book.loaded.metadata;
     let cover: string | undefined;

@@ -1,17 +1,27 @@
 import JSZip from "jszip";
-import { getBook, listBackgrounds, listFonts } from "./db";
+import {
+  beginRestore,
+  clearPendingRestore,
+  commitRestore,
+  getBook,
+  getPendingRestore,
+  listBackgrounds,
+  listFonts,
+} from "./db";
 import type {
   BackgroundRecord,
   FontRecord,
+  RestoreSnapshot,
 } from "./db";
-import { loadBookmarksMap } from "./bookmarks";
+import { BOOKMARK_STORAGE_KEY, loadBookmarksMap } from "./bookmarks";
 import type { Bookmark } from "./bookmarks";
-import { loadHighlightsMap } from "./highlights";
+import { HIGHLIGHT_STORAGE_KEY, loadHighlightsMap } from "./highlights";
 import type { Highlight } from "./highlights";
-import { loadStats } from "./stats";
+import { loadStats, mergeStats, STATS_STORAGE_KEY } from "./stats";
 import type { ReadingStats } from "./stats";
 import type { BookMeta, BookRecord, Progress, ReaderSettings } from "../types";
-import type { CategoryData } from "./categories";
+import { CATEGORY_STORAGE_KEY, loadCategoryData, type CategoryData } from "./categories";
+import { loadProgressMap, loadSettings, PROGRESS_KEY, SETTINGS_KEY } from "./storage";
 
 export interface BackupFontMeta {
   id: string;
@@ -36,7 +46,7 @@ export interface BackupManifest {
   books: BookMeta[];
   progress: Record<string, Progress>;
   categories: CategoryData;
-  settings: ReaderSettings;
+  settings: ReaderSettings | null;
   bookmarks?: Record<string, Bookmark[]>;
   highlights?: Record<string, Highlight[]>;
   stats?: ReadingStats;
@@ -52,9 +62,99 @@ export interface RestoredBackup {
 }
 
 const MAX_BACKUP_BYTES = 2 * 1024 * 1024 * 1024;
+const RESTORE_LOCK = "moyue.backup.restore";
 
-function safeId(id: string): boolean {
-  return /^[A-Za-z0-9._-]+$/.test(id);
+export class RestoreRecoveryError extends Error {
+  constructor(readonly recoveryCause: unknown) {
+    super("上次恢复尚未回滚。请重启墨阅以重试回滚。");
+  }
+}
+
+async function withRestoreLock<T>(operation: () => Promise<T>): Promise<T> {
+  return navigator.locks ? await navigator.locks.request(RESTORE_LOCK, operation) : operation();
+}
+
+async function rollbackRestore(snapshot: RestoreSnapshot): Promise<void> {
+  try {
+    for (const key of Object.keys(snapshot)) localStorage.removeItem(key);
+    for (const [key, value] of Object.entries(snapshot)) {
+      if (value !== null) localStorage.setItem(key, value);
+    }
+    await clearPendingRestore();
+  } catch (error) {
+    throw new RestoreRecoveryError(error);
+  }
+}
+
+export function recoverPendingRestore(): Promise<void> {
+  return withRestoreLock(async () => {
+    const snapshot = await getPendingRestore();
+    if (snapshot) await rollbackRestore(snapshot);
+  });
+}
+
+export function applyBackup(backup: RestoredBackup): Promise<void> {
+  return withRestoreLock(async () => {
+    const { manifest, records, fonts, backgrounds } = backup;
+    const currentCategories = loadCategoryData();
+    const categoryMap = new Map(currentCategories.categories.map((category) => [category.id, category]));
+    for (const category of manifest.categories.categories) categoryMap.set(category.id, category);
+    const assignments = { ...currentCategories.assignments };
+    for (const { id } of records) {
+      const incoming = manifest.categories.assignments[id];
+      if (incoming) assignments[id] = [...new Set(incoming)];
+    }
+
+    const next: Record<string, string> = {
+      [BOOKMARK_STORAGE_KEY]: JSON.stringify({ ...loadBookmarksMap(), ...manifest.bookmarks }),
+      [HIGHLIGHT_STORAGE_KEY]: JSON.stringify({ ...loadHighlightsMap(), ...manifest.highlights }),
+      [STATS_STORAGE_KEY]: JSON.stringify(mergeStats(loadStats(), manifest.stats ?? { days: {}, books: {} })),
+      [PROGRESS_KEY]: JSON.stringify({ ...loadProgressMap(), ...manifest.progress }),
+      [CATEGORY_STORAGE_KEY]: JSON.stringify({ categories: [...categoryMap.values()], assignments }),
+    };
+    if (manifest.settings) {
+      next[SETTINGS_KEY] = JSON.stringify({ ...loadSettings(), ...manifest.settings });
+    }
+
+    const snapshot: RestoreSnapshot = {};
+    for (const [key, value] of Object.entries(next)) {
+      const previous = localStorage.getItem(key);
+      if (value !== previous) snapshot[key] = previous;
+    }
+    // Presence of the journal means that the book transaction did not commit.
+    await beginRestore(snapshot);
+    try {
+      const keys = Object.keys(snapshot).sort(
+        (a, b) => (next[a].length - (snapshot[a]?.length ?? 0)) -
+          (next[b].length - (snapshot[b]?.length ?? 0)),
+      );
+      for (const key of keys) localStorage.setItem(key, next[key]);
+      await commitRestore(records, fonts, backgrounds);
+    } catch (error) {
+      await rollbackRestore(snapshot);
+      throw error;
+    }
+  });
+}
+
+function safeId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9._-]+$/.test(id) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, id) && id !== "prototype";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validMap(value: unknown, validEntry: (entry: unknown) => boolean): boolean {
+  return isRecord(value) &&
+    Object.entries(value).every(([key, entry]) => safeId(key) && validEntry(entry));
+}
+
+function validNotes(value: unknown): boolean {
+  return Array.isArray(value) && value.every((note) =>
+    isRecord(note) && typeof note.id === "string" && typeof note.cfi === "string",
+  );
 }
 
 function backgroundExtension(record: BackgroundRecord): string {
@@ -179,6 +279,7 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
   }
 
   if (
+    !manifest ||
     manifest.format !== "moyue-backup" ||
     (manifest.version !== 1 && manifest.version !== 2)
   ) {
@@ -189,10 +290,12 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
   }
 
   const records: BookRecord[] = [];
+  const seenIds = new Set<string>();
   for (const raw of manifest.books) {
-    if (!raw || typeof raw.id !== "string" || !safeId(raw.id)) {
+    if (!raw || !safeId(raw.id) || seenIds.has(raw.id)) {
       throw new Error("备份中包含无效的书籍编号");
     }
+    seenIds.add(raw.id);
     const format =
       raw.format === "txt" ? "txt" : raw.format === "pdf" ? "pdf" : raw.format === "epub" ? "epub" : null;
     if (!format) throw new Error(`《${raw.title ?? "未知书籍"}》格式无效`);
@@ -207,29 +310,39 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
       author: typeof raw.author === "string" ? raw.author : "未知作者",
       fileName:
         typeof raw.fileName === "string" ? raw.fileName : `${raw.id}.${format}`,
-      size: Number(raw.size) || data.byteLength,
+      cover: typeof raw.cover === "string" ? raw.cover : undefined,
+      size: data.byteLength,
       addedAt: Number(raw.addedAt) || Date.now(),
       lastOpenedAt: Number(raw.lastOpenedAt) || Date.now(),
       data,
     });
   }
 
-  const progress =
-    manifest.progress && typeof manifest.progress === "object" ? manifest.progress : {};
-  const categories: CategoryData =
-    manifest.categories && Array.isArray(manifest.categories.categories)
-      ? manifest.categories
-      : { categories: [], assignments: {} };
-  const settings =
-    manifest.settings && typeof manifest.settings === "object"
-      ? manifest.settings
-      : null;
+  const progress = manifest.progress ?? {};
+  if (!validMap(progress, (state) => isRecord(state) && typeof state.cfi === "string" &&
+    typeof state.chapter === "string" && typeof state.percent === "number")) {
+    throw new Error("备份中的阅读进度损坏");
+  }
+  const categories: CategoryData = {
+    categories: manifest.categories?.categories ?? [],
+    assignments: manifest.categories?.assignments ?? {},
+  };
+  if (!Array.isArray(categories.categories) ||
+    !categories.categories.every((category) =>
+      isRecord(category) && safeId(category.id) && typeof category.name === "string",
+    ) ||
+    !validMap(categories.assignments, (ids) => Array.isArray(ids) && ids.every(safeId))) {
+    throw new Error("备份中的分类损坏");
+  }
+  const settings = manifest.settings ?? null;
+  if (settings !== null && !isRecord(settings)) throw new Error("备份中的设置损坏");
 
   const fonts: FontRecord[] = [];
   for (const meta of Array.isArray(manifest.fonts) ? manifest.fonts : []) {
-    if (!meta || !safeId(meta.id)) continue;
-    const entry = zip.file(meta.file) ?? zip.file(`extras/fonts/${meta.id}.font`);
-    if (!entry) continue;
+    if (!meta || !safeId(meta.id)) throw new Error("备份中包含无效的字体");
+    const entry = (typeof meta.file === "string" ? zip.file(meta.file) : null) ??
+      zip.file(`extras/fonts/${meta.id}.font`);
+    if (!entry) throw new Error("备份中缺少字体文件");
     fonts.push({
       id: meta.id,
       name: typeof meta.name === "string" ? meta.name : "导入字体",
@@ -240,15 +353,16 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
 
   const backgrounds: BackgroundRecord[] = [];
   for (const meta of Array.isArray(manifest.backgrounds) ? manifest.backgrounds : []) {
-    if (!meta || !safeId(meta.id)) continue;
+    if (!meta || !safeId(meta.id)) throw new Error("备份中包含无效的背景");
+    const type = typeof meta.type === "string" ? meta.type : "image/jpeg";
     const entry =
-      zip.file(meta.file) ??
-      zip.file(`extras/backgrounds/${meta.id}.${backgroundExtensionFromType(meta.type)}`);
-    if (!entry) continue;
+      (typeof meta.file === "string" ? zip.file(meta.file) : null) ??
+      zip.file(`extras/backgrounds/${meta.id}.${backgroundExtensionFromType(type)}`);
+    if (!entry) throw new Error("备份中缺少背景文件");
     backgrounds.push({
       id: meta.id,
       name: typeof meta.name === "string" ? meta.name : "导入背景",
-      type: typeof meta.type === "string" ? meta.type : "image/jpeg",
+      type,
       createdAt: Number(meta.createdAt) || Date.now(),
       data: await entry.async("arraybuffer"),
     });
@@ -260,7 +374,7 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
     try {
       return JSON.parse(await entry.async("string")) as T;
     } catch {
-      return fallback;
+      throw new Error(`备份中的 ${path} 损坏`);
     }
   };
 
@@ -278,6 +392,17 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
     );
     stats = await readJson<ReadingStats>("extras/stats.json", stats ?? { days: {}, books: {} });
   }
+  if (!validMap(bookmarks ?? {}, validNotes) || !validMap(highlights ?? {}, validNotes)) {
+    throw new Error("备份中的书签或划线损坏");
+  }
+  if (stats != null && (!isRecord(stats) || !validMap(stats.days ?? {}, (day) =>
+    isRecord(day) && typeof day.seconds === "number" && typeof day.pages === "number",
+  ) || !validMap(stats.books ?? {}, (book) =>
+    isRecord(book) && typeof book.seconds === "number" && typeof book.pages === "number" &&
+    typeof book.lastReadAt === "number" && typeof book.title === "string",
+  ))) {
+    throw new Error("备份中的阅读统计损坏");
+  }
 
   return {
     manifest: {
@@ -285,7 +410,7 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
       books: records.map(({ data: _data, ...meta }) => meta),
       progress,
       categories,
-      settings: settings as ReaderSettings,
+      settings,
       bookmarks: bookmarks ?? {},
       highlights: highlights ?? {},
       stats: stats ?? { days: {}, books: {} },

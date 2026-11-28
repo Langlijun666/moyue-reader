@@ -7,17 +7,16 @@ import {
   listBooks,
   listDeletedBooks,
   purgeExpiredTrash,
-  putBackground,
   putBook,
-  putFont,
+  putBooks,
   restoreBook,
   trashBook,
 } from "./lib/db";
 import { inspectEpub } from "./lib/epub";
-import { splitOversizedEpub } from "./lib/epubSplit";
+import { EPUB_SPLIT_BYTES, splitOversizedEpub } from "./lib/epubSplit";
 import { inspectPdf } from "./lib/pdf";
 import { mobiToEpubFile } from "./lib/mobi";
-import { createBackupBase64, readBackupFile } from "./lib/backup";
+import { applyBackup, createBackupBase64, readBackupFile, RestoreRecoveryError } from "./lib/backup";
 import { inspectTxt } from "./lib/txt";
 import { imageFileToCover } from "./lib/cover";
 import { formatFromFileName } from "./lib/format";
@@ -31,9 +30,6 @@ import {
   UPDATE_CHECK_DELAY_MS,
   WATCH_INTERVAL_MS,
 } from "./lib/constants";
-import { loadBookmarksMap, saveBookmarksMap } from "./lib/bookmarks";
-import { loadHighlightsMap, saveHighlightsMap } from "./lib/highlights";
-import { loadStats, mergeStats, saveStats } from "./lib/stats";
 import {
   loadCategoryData,
   newCategoryId,
@@ -471,36 +467,41 @@ export default function App() {
         return "failed";
       }
 
-      if (/\.epub$/i.test(file.name) && file.size > 120 * 1024 * 1024) {
-        setBusy(true);
-        try {
-          setToast("文件较大，正在自动拆分并导入…");
-          const volumes = await splitOversizedEpub(file);
-          if (!volumes.length) throw new Error("no volumes");
-          let added = 0;
-          for (let index = 0; index < volumes.length; index += 1) {
-            const volumeFile = new File([volumes[index].data], volumes[index].name, {
-              type: "application/epub+zip",
-            });
-            const result = await importFileRef.current?.(volumeFile, {
-              open: index === 0,
-              silent: true,
-              skipExisting: true,
-            });
-            if (result === "added" || result === "updated") added += 1;
-          }
-          if (!silent) setToast(`已自动拆分为 ${added} 卷并加入书架`);
-          return added > 0 ? "added" : "failed";
-        } catch {
-          if (!silent) setToast("文件过大，自动拆分失败，请尝试按卷拆分的 EPUB");
-          return "failed";
-        } finally {
-          setBusy(false);
-        }
-      }
-
       setBusy(true);
+      let usedOriginal = false;
       try {
+        if (/\.epub$/i.test(file.name) && file.size > EPUB_SPLIT_BYTES) {
+          if (!silent) setToast("文件较大，正在检查是否可以安全分卷…");
+          try {
+            const volumes = await splitOversizedEpub(file);
+            if (volumes.length) {
+              const records: BookRecord[] = [];
+              const now = Date.now();
+              for (const volume of volumes) {
+                const info = await inspectEpub(volume.data, volume.name);
+                if (libraryRef.current.some((book) => book.id === info.id)) continue;
+                records.push({
+                  ...info,
+                  fileName: volume.name,
+                  size: volume.data.byteLength,
+                  addedAt: now,
+                  lastOpenedAt: now,
+                  data: volume.data,
+                });
+              }
+              if (!records.length) return "skipped";
+              await putBooks(records);
+              const ids = new Set(records.map(({ id }) => id));
+              setLibrary((books) => [...records.map(stripData), ...books.filter((book) => !ids.has(book.id))]);
+              if (openAfter) setActive(records[0]);
+              if (!silent) setToast(`已将 ${records.length} 卷加入书架`);
+              return "added";
+            }
+          } catch (error) {
+            console.warn("EPUB 分卷未入库，将尝试导入原 EPUB", error);
+          }
+          usedOriginal = true;
+        }
         const sourceFile = /\.(mobi|azw3)$/i.test(file.name)
           ? await mobiToEpubFile(await file.arrayBuffer(), file.name)
           : file;
@@ -512,7 +513,7 @@ export default function App() {
             : format === "pdf"
               ? await inspectPdf(data, sourceFile.name)
               : await inspectEpub(data, sourceFile.name);
-        const existing = library.find((book) => book.id === info.id);
+        const existing = libraryRef.current.find((book) => book.id === info.id);
         if (existing && options.skipExisting) {
           return "skipped";
         }
@@ -547,20 +548,24 @@ export default function App() {
         setLibrary((books) => [stripData(record), ...books.filter((book) => book.id !== record.id)]);
         if (openAfter) setActive(record);
         if (!silent) {
-          setToast(existing ? "已更新书架中的这本书" : `《${record.title}》已放上书架`);
+          setToast(usedOriginal
+            ? `已保留原 EPUB，《${record.title}》已放上书架`
+            : existing ? "已更新书架中的这本书" : `《${record.title}》已放上书架`);
         }
         return existing ? "updated" : "added";
       } catch (error) {
         console.error(error);
         if (!silent) {
-          setToast("导入失败：文件可能损坏，或不是有效的 EPUB / TXT / PDF");
+          setToast(usedOriginal
+            ? "无法安全分卷，原 EPUB 也未能导入"
+            : "导入失败：无法读取文件或保存到书库");
         }
         return "failed";
       } finally {
         setBusy(false);
       }
     },
-    [library],
+    [],
   );
 
   const onPickFile = (files: FileList | null) => {
@@ -1027,11 +1032,12 @@ export default function App() {
       if (!("__TAURI_INTERNALS__" in window)) {
         throw new Error("备份功能仅在桌面版可用");
       }
-      if (library.length === 0) {
+      const books = kind === "pre-restore" ? [...library, ...await listDeletedBooks()] : library;
+      if (books.length === 0) {
         throw new Error("书架为空，没有需要备份的内容");
       }
       const dataBase64 = await createBackupBase64(
-        library,
+        books,
         progressMap,
         categoryData,
         settings,
@@ -1078,6 +1084,7 @@ export default function App() {
   useEffect(() => {
     if (
       !("__TAURI_INTERNALS__" in window) ||
+      backupBusy ||
       library.length === 0 ||
       autoBackupStarted.current
     ) {
@@ -1090,14 +1097,18 @@ export default function App() {
       last = 0;
     }
     if (Date.now() - last < AUTO_BACKUP_INTERVAL) return;
-    autoBackupStarted.current = true;
     const timer = window.setTimeout(() => {
-      void backupNowRef.current("auto", true).catch(() => undefined);
+      autoBackupStarted.current = true;
+      void backupNowRef.current("auto", true).catch((error) => {
+        autoBackupStarted.current = false;
+        setBackupMessage(error instanceof Error ? error.message : "自动备份失败");
+      });
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [library.length]);
+  }, [backupBusy, library.length]);
 
   const restoreBackup = async (file: File) => {
+    if (backupBusy) return;
     setBackupBusy(true);
     setBackupMessage(null);
     try {
@@ -1110,7 +1121,7 @@ export default function App() {
       );
       if (!confirmed) return;
 
-      if (library.length > 0) {
+      if (library.length > 0 || deletedBooks.length > 0) {
         try {
           await backupNowRef.current("pre-restore", true);
         } catch {
@@ -1118,54 +1129,11 @@ export default function App() {
         }
       }
 
-      for (const record of parsed.records) {
-        await putBook(record);
-      }
-      for (const font of parsed.fonts) {
-        await putFont(font);
-      }
-      for (const background of parsed.backgrounds) {
-        await putBackground(background);
-      }
-
-      saveBookmarksMap({
-        ...loadBookmarksMap(),
-        ...(parsed.manifest.bookmarks ?? {}),
-      });
-      saveHighlightsMap({
-        ...loadHighlightsMap(),
-        ...(parsed.manifest.highlights ?? {}),
-      });
-      saveStats(mergeStats(loadStats(), parsed.manifest.stats ?? { days: {}, books: {} }));
-
-      const mergedProgress = { ...progressMap, ...parsed.manifest.progress };
-      for (const [id, progress] of Object.entries(parsed.manifest.progress)) {
-        saveProgress(id, progress);
-      }
-      setProgressMap(mergedProgress);
-
-      const categoryMap = new Map(
-        categoryData.categories.map((category) => [category.id, category]),
-      );
-      for (const category of parsed.manifest.categories.categories) {
-        categoryMap.set(category.id, category);
-      }
-      const assignments = { ...categoryData.assignments };
-      for (const record of parsed.records) {
-        const ids = parsed.manifest.categories.assignments?.[record.id];
-        if (Array.isArray(ids)) assignments[record.id] = [...new Set(ids)];
-      }
-      setCategoryData({
-        categories: [...categoryMap.values()],
-        assignments,
-      });
-
-      if (parsed.manifest.settings) {
-        setSettings((current) => ({ ...current, ...parsed.manifest.settings }));
-      }
-
-      setLibrary(await listBooks());
       setActive(null);
+      await applyBackup(parsed);
+      setProgressMap(loadProgressMap());
+      setCategoryData(loadCategoryData());
+      setSettings(loadSettings());
       const restoredHighlights = Object.values(parsed.manifest.highlights ?? {}).reduce(
         (sum, list) => sum + list.length,
         0,
@@ -1176,8 +1144,20 @@ export default function App() {
       );
       const restoredMessage = `已恢复 ${parsed.records.length} 本书、${restoredHighlights} 条划线、${restoredBookmarks} 个书签`;
       setBackupMessage(restoredMessage);
-      setToast(restoredMessage);
+      try {
+        const [books, trash] = await Promise.all([listBooks(), listDeletedBooks()]);
+        setLibrary(books);
+        setDeletedBooks(trash);
+        setToast(restoredMessage);
+      } catch (error) {
+        console.error(error);
+        setToast("备份已恢复。书架刷新失败，请重启墨阅。");
+      }
     } catch (restoreError) {
+      if (restoreError instanceof RestoreRecoveryError) {
+        window.location.reload();
+        return;
+      }
       setToast(restoreError instanceof Error ? restoreError.message : "恢复备份失败");
     } finally {
       setBackupBusy(false);
@@ -1254,7 +1234,8 @@ export default function App() {
             open
             onClose={() => setOnlineLibraryOpen(false)}
             onImport={async (file, open = true, coverUrl) => {
-              await importFile(file, { open, coverUrl });
+              const result = await importFile(file, { open, coverUrl });
+              if (result === "failed") throw new Error(`《${file.name}》未能保存到书库`);
             }}
           />
         ) : active ? (

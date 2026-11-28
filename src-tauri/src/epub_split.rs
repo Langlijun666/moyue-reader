@@ -4,9 +4,12 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+const VOLUME_OPF: &str = "EPUB/moyue-volume.opf";
+const VOLUME_NAV: &str = "EPUB/moyue-volume-nav.xhtml";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +163,9 @@ fn nav_entries(
         .filter(|node| node.has_tag_name("a"))
     {
         let Some(href) = anchor.attribute("href") else { continue };
+        if href.contains('#') {
+            return Err("目录包含同章内的定位点，请保留原 EPUB".to_string());
+        }
         let href = normalize(&base, href);
         if !href.ends_with(".xhtml") && !href.ends_with(".html") {
             continue;
@@ -195,6 +201,9 @@ fn ncx_entries(archive: &mut ZipArchive<File>, ncx_path: &str) -> Result<Vec<Nav
             continue;
         };
         let Some(src) = content.attribute("src") else { continue };
+        if src.contains('#') {
+            return Err("目录包含同章内的定位点，请保留原 EPUB".to_string());
+        }
         let href = normalize(&base, src);
         let label = point
             .descendants()
@@ -248,48 +257,75 @@ fn collect_assets(
     archive: &mut ZipArchive<File>,
     chapters: &[NavEntry],
 ) -> Result<HashSet<String>, String> {
-    let href_re = Regex::new(r#"(?i)(?:src|href|xlink:href)\s*=\s*["']([^"']+)["']"#).unwrap();
-    let css_re = Regex::new(r#"(?i)url\(\s*["']?([^"')]+)"#).unwrap();
+    let css_url = Regex::new(r#"(?i)url\(\s*["']?([^"')]+)"#).unwrap();
+    let css_import = Regex::new(r#"(?i)@import\s*["']([^"']+)["']"#).unwrap();
+    let css_comment = Regex::new(r"(?s)/\*.*?\*/").unwrap();
+    let mut visited: HashSet<String> = chapters.iter().map(|entry| entry.href.clone()).collect();
     let mut assets = HashSet::new();
-    let mut queue: VecDeque<(String, String)> = chapters
-        .iter()
-        .map(|entry| (entry.href.clone(), dir_of(&entry.href)))
-        .collect();
-    while let Some((path, base)) = queue.pop_front() {
-        if path.ends_with(".xhtml") || path.ends_with(".html") || path.ends_with(".css") {
-            if assets.contains(&path) {
+    let mut queue: VecDeque<String> = chapters.iter().map(|entry| entry.href.clone()).collect();
+    while let Some(path) = queue.pop_front() {
+        let kind = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let mut refs = Vec::new();
+        let mut add_css = |css: &str| {
+            let css = css_comment.replace_all(css, "");
+            refs.extend(css_url.captures_iter(&css).chain(css_import.captures_iter(&css))
+                .map(|capture| capture[1].to_string()));
+        };
+        if kind == "css" {
+            add_css(&read_text(archive, &path)?);
+        } else if matches!(kind.as_str(), "xhtml" | "html" | "svg") {
+            let text = read_text(archive, &path)?;
+            let document = parse_xml(&text)?;
+            for element in document.descendants().filter(|node| node.is_element()) {
+                if element.has_attribute("srcset") ||
+                    element.has_attribute(("http://www.w3.org/XML/1998/namespace", "base"))
+                {
+                    return Err("EPUB 资源引用无法安全分卷".to_string());
+                }
+                if let Some(style) = element.attribute("style") {
+                    add_css(style);
+                }
+                if element.has_tag_name("style") {
+                    add_css(element.text().unwrap_or(""));
+                }
+            }
+            refs.extend(document.descendants().filter(|node| node.is_element())
+                .flat_map(|node| node.attributes()).filter(|attr|
+                    matches!(attr.name(), "src" | "href" | "poster" | "data"),
+                ).map(|attr| attr.value().to_string()));
+        }
+        let base = dir_of(&path);
+        for raw in refs {
+            let reference = raw.trim();
+            if reference.is_empty() || reference.starts_with('#') ||
+                reference.starts_with("//") || reference.split('/').next().is_some_and(|part| part.contains(':'))
+            {
                 continue;
             }
-            let text = match read_text(archive, &path) {
-                Ok(text) => text,
-                Err(_) => continue,
-            };
-            let regex = if path.ends_with(".css") {
-                &css_re
-            } else {
-                &href_re
-            };
-            for capture in regex.captures_iter(&text) {
-                let raw = capture.get(1).map(|item| item.as_str()).unwrap_or("");
-                let next = normalize(&base, raw);
-                if next.is_empty() || next.starts_with("http") || next.starts_with("data:") {
-                    continue;
-                }
-                if next == path {
-                    continue;
-                }
-                if next.ends_with(".xhtml") || next.ends_with(".html") {
-                    continue;
-                }
-                if !assets.contains(&next) {
-                    assets.insert(next.clone());
-                    let base = dir_of(&next);
-                    queue.push_back((next, base));
-                }
+            if reference.starts_with('/') {
+                return Err("EPUB 包含绝对资源路径".to_string());
+            }
+            let next = normalize(&base, reference);
+            if visited.insert(next.clone()) {
+                assets.insert(next.clone());
+                queue.push_back(next);
             }
         }
     }
     Ok(assets)
+}
+
+fn volume_href<'a>(path: &'a str, opf_dir: &str) -> Result<&'a str, String> {
+    let href = if opf_dir.is_empty() {
+        path
+    } else {
+        path.strip_prefix(&format!("{opf_dir}/"))
+            .ok_or_else(|| "EPUB 引用了书包目录外的资源".to_string())?
+    };
+    if href.is_empty() || matches!(href, "moyue-volume.opf" | "moyue-volume-nav.xhtml") {
+        return Err("EPUB 分卷路径发生冲突".to_string());
+    }
+    Ok(href)
 }
 
 fn media_type_for(path: &str) -> &'static str {
@@ -365,6 +401,19 @@ pub fn split_epub(
     let opf_text = read_text(&mut archive, &opf_path)?;
     let opf = parse_xml(&opf_text).map_err(|error| format!("OPF 解析失败：{error}"))?;
     let (manifest, spine, title, creator) = manifest_from_opf(&opf, &opf_dir);
+    if archive.by_name("META-INF/encryption.xml").is_ok()
+        || opf.descendants().any(|node| {
+            node.attribute("media-overlay").is_some() || node.attribute("fallback").is_some()
+                || (node.has_tag_name("itemref") && (node.attribute("properties").is_some()
+                    || node.attribute("linear") == Some("no")))
+                || node.attribute("property").is_some_and(|value| value.starts_with("rendition:"))
+        })
+        || opf.descendants().filter(|node| node.has_tag_name("itemref")).count() != spine.len()
+        || spine.iter().collect::<HashSet<_>>().len() != spine.len()
+        || spine.iter().any(|path| !path.ends_with(".xhtml") && !path.ends_with(".html"))
+    {
+        return Ok(Vec::new());
+    }
     let base_title = if title.is_empty() {
         input
             .file_stem()
@@ -389,7 +438,7 @@ pub fn split_epub(
         }
     }
     let groups = make_groups(&entries, &spine);
-    if groups.len() < 2 {
+    if groups.len() < 2 || groups.iter().flatten().map(|entry| &entry.href).ne(spine.iter()) {
         return Ok(Vec::new());
     }
 
@@ -399,17 +448,8 @@ pub fn split_epub(
         .unwrap_or("wenku8")
         .to_string();
     let mut volumes = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        let mut seen = HashSet::new();
-        let chapters: Vec<NavEntry> = group
-            .iter()
-            .filter(|entry| seen.insert(entry.href.clone()))
-            .cloned()
-            .collect();
-        if chapters.is_empty() {
-            continue;
-        }
-        let assets = collect_assets(&mut archive, &chapters)?;
+    for (index, chapters) in groups.iter().enumerate() {
+        let assets = collect_assets(&mut archive, chapters)?;
         let volume_title = format!(
             "{} 卷{:02} · {}",
             base_title,
@@ -429,42 +469,44 @@ pub fn split_epub(
         write_entry(
             &mut writer,
             "META-INF/container.xml",
-            b"<?xml version=\"1.0\" encoding=\"utf-8\"?><container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile media-type=\"application/oebps-package+xml\" full-path=\"EPUB/content.opf\"/></rootfiles></container>",
+            format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile media-type=\"application/oebps-package+xml\" full-path=\"{VOLUME_OPF}\"/></rootfiles></container>").as_bytes(),
             false,
         )?;
 
         let mut manifest_xml = String::from(
-            "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+            "<item id=\"nav\" href=\"moyue-volume-nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
         );
         let mut spine_xml = String::new();
+        let mut output_paths = vec![VOLUME_OPF.to_string(), VOLUME_NAV.to_string()];
         for (item_index, entry) in chapters.iter().enumerate() {
-            let relative = entry
-                .href
-                .strip_prefix(&format!("{opf_dir}/"))
-                .unwrap_or(&entry.href);
+            let relative = volume_href(&entry.href, &opf_dir)?;
             manifest_xml.push_str(&format!(
                 "<item id=\"c{item_index}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>",
                 escape_xml(relative)
             ));
             spine_xml.push_str(&format!("<itemref idref=\"c{item_index}\"/>"));
             let bytes = read_bytes(&mut archive, &entry.href)?;
-            write_entry(&mut writer, &format!("EPUB/{relative}"), &bytes, false)?;
+            if bytes.is_empty() {
+                return Ok(Vec::new());
+            }
+            let path = format!("EPUB/{relative}");
+            write_entry(&mut writer, &path, &bytes, false)?;
+            output_paths.push(path);
         }
         for (asset_index, asset) in assets.iter().enumerate() {
-            if chapters.iter().any(|entry| entry.href == *asset) {
-                continue;
-            }
-            let relative = asset
-                .strip_prefix(&format!("{opf_dir}/"))
-                .unwrap_or(asset);
+            let relative = volume_href(asset, &opf_dir)?;
             manifest_xml.push_str(&format!(
                 "<item id=\"a{asset_index}\" href=\"{}\" media-type=\"{}\"/>",
                 escape_xml(relative),
                 media_type_for(asset)
             ));
-            if let Ok(bytes) = read_bytes(&mut archive, asset) {
-                write_entry(&mut writer, &format!("EPUB/{relative}"), &bytes, false)?;
+            let bytes = read_bytes(&mut archive, asset)?;
+            if bytes.is_empty() {
+                return Ok(Vec::new());
             }
+            let path = format!("EPUB/{relative}");
+            write_entry(&mut writer, &path, &bytes, false)?;
+            output_paths.push(path);
         }
         let creator_xml = if creator.is_empty() {
             String::new()
@@ -478,28 +520,34 @@ pub fn split_epub(
             manifest_xml,
             spine_xml
         );
-        write_entry(&mut writer, "EPUB/content.opf", opf_xml.as_bytes(), false)?;
+        write_entry(&mut writer, VOLUME_OPF, opf_xml.as_bytes(), false)?;
         let nav_xml = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>目录</title></head><body><nav epub:type=\"toc\"><ol>{}</ol></nav></body></html>",
             chapters
                 .iter()
                 .map(|entry| {
-                    let relative = entry
-                        .href
-                        .strip_prefix(&format!("{opf_dir}/"))
-                        .unwrap_or(&entry.href);
-                    format!(
+                    let relative = volume_href(&entry.href, &opf_dir)?;
+                    Ok(format!(
                         "<li><a href=\"{}\">{}</a></li>",
                         escape_xml(relative),
                         escape_xml(&entry.label)
-                    )
+                    ))
                 })
-                .collect::<String>()
+                .collect::<Result<String, String>>()?
         );
-        write_entry(&mut writer, "EPUB/nav.xhtml", nav_xml.as_bytes(), false)?;
+        write_entry(&mut writer, VOLUME_NAV, nav_xml.as_bytes(), false)?;
         writer
             .finish()
             .map_err(|error| format!("写入分卷失败：{error}"))?;
+        let output_size = fs::metadata(&target).map_err(|error| error.to_string())?.len();
+        if output_size >= size || output_size > 512 * 1024 * 1024 {
+            return Ok(Vec::new());
+        }
+        let mut packed = ZipArchive::new(File::open(&target).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        if !output_paths.iter().all(|path| packed.by_name(path).is_ok()) {
+            return Ok(Vec::new());
+        }
         let target_text = target.to_string_lossy();
         let target_text = target_text
             .trim_start_matches(|ch| ch == '\\' || ch == '?')

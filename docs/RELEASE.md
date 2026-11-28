@@ -2,7 +2,7 @@
 
 ## 自动发布
 
-推送 `v*` 标签后，Release 工作流会：
+推送 `local-v*` 或 `online-v*` 标签后，Release 工作流会分别发布 Local 或 Online Windows 安装包。也可以从 GitHub Actions 手动运行 Release，填写对应的 `edition` 和 `version`。
 
 1. 构建 Windows NSIS 安装包
 2. 上传 GitHub Release
@@ -34,26 +34,21 @@
 ```text
 ALIYUN_OSS_ACCESS_KEY_ID
 ALIYUN_OSS_ACCESS_KEY_SECRET
+TAURI_SIGNING_PRIVATE_KEY
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 ```
 
 ### 发布
 
+先更新 `CHANGELOG.md`、README 下载链接和 `versions/` 下对应的版本记录，提交发布所需变更。标签中的版本号用于工作流构建时同步包版本。
+
 ```powershell
-npm version 0.22.0 --no-git-tag-version
-git add package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
-git commit -m "Release 0.22.0"
-git tag v0.22.0
-git push origin main
-git push origin v0.22.0
+git tag local-v0.34.6
+git tag online-v0.34.6
+git push --atomic origin main local-v0.34.6 online-v0.34.6
 ```
 
-工作流成功后，检查：
-
-```text
-https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/latest.json
-```
-
-里面应该包含新版本号，并且 `url` 指向 OSS。
+两个工作流成功后，确认对应 GitHub Release 含安装包、签名和更新清单，并检查两个 OSS 清单中的版本号与安装包下载地址。 [Local 清单](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/latest.json) · [Online 清单](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/latest.json)
 
 ## 语音模型
 

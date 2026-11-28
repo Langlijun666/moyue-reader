@@ -4,6 +4,7 @@ import App from "./App";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { installGlobalDiagnostics } from "./lib/diagnostics";
 import { IS_ANDROID } from "./lib/platform";
+import { recoverPendingRestore, RestoreRecoveryError } from "./lib/backup";
 import "./styles.css";
 
 if (IS_ANDROID) {
@@ -12,10 +13,32 @@ if (IS_ANDROID) {
 
 installGlobalDiagnostics();
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <AppErrorBoundary>
-      <App />
-    </AppErrorBoundary>
-  </React.StrictMode>,
-);
+const root = ReactDOM.createRoot(document.getElementById("root")!);
+
+async function start() {
+  try {
+    await recoverPendingRestore();
+  } catch (error) {
+    console.error(error);
+    if (error instanceof RestoreRecoveryError) {
+      root.render(
+        <main className="empty-state" role="alert">
+          <p>{error.message}</p>
+          <button className="button button--primary" onClick={() => window.location.reload()}>
+            重试回滚
+          </button>
+        </main>,
+      );
+      return;
+    }
+  }
+  root.render(
+    <React.StrictMode>
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+    </React.StrictMode>,
+  );
+}
+
+void start();

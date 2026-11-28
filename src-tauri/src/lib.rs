@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
+mod backup_files;
 mod epub_split;
 
 #[cfg(target_os = "windows")]
@@ -1340,18 +1341,13 @@ fn write_backup(
         .decode(data_base64.as_bytes())
         .map_err(|error| format!("备份数据损坏：{error}"))?;
     let folder = backup_folder(&app)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
     let label = match kind.as_str() {
         "auto" => "auto",
         "pre-restore" => "pre-restore",
         _ => "manual",
     };
-    let path = folder.join(format!("moyue-{label}-{stamp}.zip"));
-    fs::write(&path, bytes).map_err(|error| format!("写入备份失败：{error}"))?;
-    prune_backups(&folder, 8);
+    let path = backup_files::write_backup_file(&folder, label, &bytes)
+        .map_err(|error| format!("写入备份失败：{error}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1359,30 +1355,6 @@ fn backup_folder(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let folder = app_data_folder(app)?.join("backups");
     fs::create_dir_all(&folder).map_err(|error| format!("无法创建备份目录：{error}"))?;
     Ok(folder)
-}
-
-fn prune_backups(folder: &Path, keep: usize) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with("moyue-") && name.ends_with(".zip"))
-                    .unwrap_or(false)
-        })
-        .collect();
-    files.sort();
-    if files.len() > keep {
-        for path in &files[..files.len() - keep] {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 #[tauri::command]

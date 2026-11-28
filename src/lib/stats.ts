@@ -15,7 +15,7 @@ export interface ReadingStats {
   books: Record<string, BookStats>;
 }
 
-const KEY = "moyue.stats.v1";
+export const STATS_STORAGE_KEY = "moyue.stats.v1";
 
 export function dateKey(date = new Date()): string {
   const year = date.getFullYear();
@@ -26,7 +26,7 @@ export function dateKey(date = new Date()): string {
 
 export function loadStats(): ReadingStats {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(STATS_STORAGE_KEY);
     if (!raw) return { days: {}, books: {} };
     const parsed = JSON.parse(raw) as ReadingStats;
     if (!parsed || typeof parsed !== "object") return { days: {}, books: {} };
@@ -41,7 +41,7 @@ export function loadStats(): ReadingStats {
 
 export function saveStats(stats: ReadingStats): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(stats));
+    localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
   } catch {
     // Statistics are optional; reading must not depend on them.
   }
