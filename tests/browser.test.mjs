@@ -48,7 +48,7 @@ async function withPage(run, { mode = "local", files, context = {} } = {}) {
   const page = await browser.newPage({ viewport: { width: 1300, height: 880 }, deviceScaleFactor: 1, ...context });
   page.setDefaultTimeout(12_000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => errors.push(error.stack ?? error.message));
   await page.addInitScript((version) => {
     localStorage.setItem("moyue.lastSeenVersion.v1", version);
     localStorage.setItem("moyue.update.autoCheck.v1", "0");
@@ -129,9 +129,20 @@ test("Online stacks existing generated volumes and preserves a separate book and
     await page.getByText("旧版测试小说 卷03 · 第03卷序章", { exact: true }).waitFor();
     await stack.click();
     const picker = page.getByRole("dialog", { name: "旧版测试小说 分卷" });
+    await picker.waitFor();
     assert.deepEqual(await picker.locator(".volume-picker__number").allTextContents(), ["01", "02"]);
     await picker.getByRole("button", { name: /第01卷序章/ }).click();
     await page.locator(".reader__title").filter({ hasText: "第01卷序章" }).waitFor();
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}");
+      return saved["legacy-01"]?.cfi?.startsWith("epubcfi(") &&
+        [...document.querySelectorAll(".reader iframe")].some((frame) =>
+          frame.contentDocument?.body?.textContent?.includes("旧分卷正文"));
+    });
+    await page.getByRole("button", { name: "回到书架", exact: true }).click();
+    await stack.waitFor();
+    await stack.click();
+    await picker.getByRole("button", { name: /第01卷序章/ }).click();
     await page.getByRole("button", { name: "回到书架", exact: true }).click();
     await stack.waitFor();
     await page.reload();

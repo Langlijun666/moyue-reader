@@ -810,17 +810,16 @@ export function Reader({
         window.addEventListener("resize", onResize);
 
         const navigation = await book.loaded.navigation;
-        if (!disposed) {
-          let entries = mapToc(navigation?.toc ?? []);
-          if (entries.length <= 1) {
-            const scanned = await buildSpineToc(book, opening.signal);
-            if (disposed) return;
-            if (scanned.length > entries.length) entries = scanned;
-          }
-          setToc(entries);
-          tocRef.current = entries;
-          flatTocRef.current = flattenToc(entries);
+        if (disposed) return;
+        let entries = mapToc(navigation?.toc ?? []);
+        if (entries.length <= 1) {
+          const scanned = await buildSpineToc(book, opening.signal);
+          if (disposed) return;
+          if (scanned.length > entries.length) entries = scanned;
         }
+        setToc(entries);
+        tocRef.current = entries;
+        flatTocRef.current = flattenToc(entries);
 
         const startCfi = currentCfiRef.current;
         preferredPagedCfi.current = isScrollMode ? undefined : startCfi;
@@ -828,6 +827,7 @@ export function Reader({
           await rendition.display(startCfi);
           if (startCfi && isScrollMode) alignScrollToCfi(startCfi);
         } catch {
+          if (disposed) return;
           preferredPagedCfi.current = undefined;
           await rendition.display();
         }
@@ -1007,11 +1007,6 @@ export function Reader({
       if (scrollTimer) {
         window.clearTimeout(scrollTimer);
         scrollTimer = 0;
-      }
-      try {
-        renditionRef.current?.destroy();
-      } catch {
-        // Ignore teardown races.
       }
       closeEpub(book);
       renditionRef.current = null;

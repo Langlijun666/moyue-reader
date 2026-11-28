@@ -13,6 +13,8 @@ export interface InspectedBook {
 
 export function closeEpub(book: Book | null | undefined): void {
   try {
+    // epub.js can leave queued display calls referring to the destroyed book.
+    book?.rendition?.q.stop();
     book?.destroy();
   } catch {
     // epub.js can throw while tearing down a partially loaded book.
