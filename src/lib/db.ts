@@ -1,6 +1,7 @@
 import type { BookMeta, BookRecord } from "../types";
 import { formatFromFileName } from "./format";
 import { parseBookFileName } from "./filename";
+import { findLegacyVolumeGroups } from "./legacyVolumes";
 
 const DB_NAME = "moyue-library";
 const DB_VERSION = 4;
@@ -105,10 +106,11 @@ export async function listBooks(): Promise<BookMeta[]> {
   const db = await openDb();
   const tx = db.transaction(STORE, "readonly");
   const records = await requestToPromise(tx.objectStore(STORE).getAll() as IDBRequest<BookRecord[]>);
-  return records
-    .map(normalizeRecord)
+  const normalized = records.map(normalizeRecord);
+  const legacyGroups = await findLegacyVolumeGroups(normalized);
+  return normalized
     .filter((record) => !record.deletedAt)
-    .map(({ data: _data, ...meta }) => meta)
+    .map(({ data: _data, ...meta }) => ({ ...meta, ...legacyGroups.get(meta.id) }))
     .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt || b.addedAt - a.addedAt);
 }
 

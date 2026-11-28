@@ -75,6 +75,49 @@ async function prepareInterruptedRestore() {
   localStorage.setItem(PROGRESS_KEY, '{"after":"partial"}');
 }
 
+async function writeLegacyParts(title, fileBase, parts) {
+  const records = [];
+  for (const { id, index, stamp, genuine = true } of parts) {
+    const number = String(index).padStart(2, "0");
+    const label = `${title} 卷${number} · 第${number}卷序章`;
+    const zip = new JSZip();
+    zip.file("mimetype", "application/epub+zip");
+    zip.file("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+    const identifier = genuine ? `moyue-auto-${index - 1}` : `ordinary-book-${index}`;
+    zip.file("EPUB/content.opf", `<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">${identifier}</dc:identifier><dc:title>${label}</dc:title><dc:language>zh-CN</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c0" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/></spine></package>`);
+    zip.file("EPUB/nav.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">序章</a></li></ol></nav></body></html>');
+    zip.file("EPUB/chapter.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>序章</title></head><body><h1>序章</h1><p>旧分卷正文。</p></body></html>');
+    const data = await zip.generateAsync({ type: "arraybuffer" });
+    records.push({ ...record(id), title: label, author: `${fileBase}-卷${number}`,
+      fileName: `${fileBase}-卷${number}.epub`, addedAt: stamp, size: data.byteLength, data });
+  }
+  await db.putBooks(records);
+}
+
+async function prepareLegacyVolumes() {
+  await writeLegacyParts("旧版测试小说", "旧版测试小说", [
+    { id: "legacy-01", index: 1, stamp: 1000 },
+    { id: "legacy-02", index: 2, stamp: 1050 },
+    { id: "ordinary-03", index: 3, stamp: 1060, genuine: false },
+  ]);
+  const progress = { cfi: "epubcfi(/6/2[c0]!/4/2/1:0)", chapter: "原有位置", percent: 0.3, updatedAt: 2 };
+  localStorage.setItem(PROGRESS_KEY, JSON.stringify({ "legacy-02": progress }));
+  return progress;
+}
+
+async function legacyBatches() {
+  await writeLegacyParts("同名旧书", "相同来源文件名", [
+    { id: "batch-a-1", index: 1, stamp: 1000 },
+    { id: "batch-a-2", index: 2, stamp: 1100 },
+    { id: "batch-b-1", index: 1, stamp: 200_000 },
+    { id: "batch-b-2", index: 2, stamp: 200_100 },
+    { id: "ambiguous-first", index: 1, stamp: 400_000 },
+    { id: "ambiguous-duplicate", index: 1, stamp: 400_100 },
+    { id: "ambiguous-second", index: 2, stamp: 400_200 },
+  ]);
+  return Object.fromEntries((await db.listBooks()).map(({ id, groupId }) => [id, groupId ?? null]));
+}
+
 async function epubFixture({ sparse = false, anchored = false } = {}) {
   const zip = new JSZip();
   zip.file("mimetype", "application/epub+zip");
@@ -208,5 +251,6 @@ async function mountDelayedPdf() {
 
 window.regressions = {
   transactionRollback, backupRollback, prepareInterruptedRestore,
+  prepareLegacyVolumes, legacyBatches,
   splitIdentity, txtAnchor, neuralSessions, mountDelayedPdf,
 };

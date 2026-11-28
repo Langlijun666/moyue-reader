@@ -32,7 +32,7 @@ before(async () => {
       configLoader: "runner", logLevel: "error",
       build: {
         outDir: path.join(output, mode),
-        rolldownOptions: { input: mode === "local" ? ["index.html", fixture.slice(1)] : ["index.html"] },
+        rolldownOptions: { input: ["index.html", fixture.slice(1)] },
       },
     });
   }
@@ -109,6 +109,37 @@ test("EPUB volumes preserve chapters, resources and stable IDs and reject loss o
     ],
     rejectedSparse: true, keptAnchored: true, matched: "legacy-id", stable: true,
   });
+});
+
+test("old volumes from separate imports stay separate and duplicate indices are left alone", { timeout: 25_000 }, async () => {
+  assert.deepEqual(await core("legacyBatches"), {
+    "batch-a-1": "legacy-split:batch-a-1", "batch-a-2": "legacy-split:batch-a-1",
+    "batch-b-1": "legacy-split:batch-b-1", "batch-b-2": "legacy-split:batch-b-1",
+    "ambiguous-first": null, "ambiguous-duplicate": null, "ambiguous-second": null,
+  });
+});
+
+test("Online stacks existing generated volumes and preserves a separate book and its existing reading data", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    const progress = await page.evaluate(() => window.regressions.prepareLegacyVolumes());
+    await page.goto(origin);
+    const stack = page.getByRole("button", { name: /旧版测试小说/ }).filter({ hasText: "共 2 卷" });
+    await stack.waitFor();
+    await page.getByText("旧版测试小说 卷03 · 第03卷序章", { exact: true }).waitFor();
+    await stack.click();
+    const picker = page.getByRole("dialog", { name: "旧版测试小说 分卷" });
+    assert.deepEqual(await picker.locator(".volume-picker__number").allTextContents(), ["01", "02"]);
+    await picker.getByRole("button", { name: /第01卷序章/ }).click();
+    await page.locator(".reader__title").filter({ hasText: "第01卷序章" }).waitFor();
+    await page.getByRole("button", { name: "回到书架", exact: true }).click();
+    await stack.waitFor();
+    await page.reload();
+    await stack.waitFor();
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("moyue.progress.v1")));
+    assert.deepEqual(saved["legacy-02"], progress);
+    assert.ok(!Object.keys(saved).some((key) => key.startsWith("legacy-split:")));
+  }, { mode: "online" });
 });
 
 test("legacy TXT anchors still select the same words and preserve source lines in the body", { timeout: 25_000 }, async () => {

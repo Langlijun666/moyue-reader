@@ -578,8 +578,15 @@ export default function App() {
           }
         }
         await putBook(record);
-        libraryRef.current = [stripData(record), ...libraryRef.current.filter(({ id }) => id !== record.id)];
-        setLibrary((books) => [stripData(record), ...books.filter((book) => book.id !== record.id)]);
+        const previous = libraryRef.current.find(({ id }) => id === record.id);
+        const meta = stripData(record);
+        if (!meta.groupId && previous?.groupId) {
+          meta.groupId = previous.groupId;
+          meta.groupTitle = previous.groupTitle;
+          meta.volumeIndex = previous.volumeIndex;
+        }
+        libraryRef.current = [meta, ...libraryRef.current.filter(({ id }) => id !== record.id)];
+        setLibrary((books) => [meta, ...books.filter((book) => book.id !== record.id)]);
         if (existing?.deletedAt) setDeletedBooks((books) => books.filter((book) => book.id !== record.id));
         if (openAfter) setActive(record);
         if (!silent) {
@@ -924,7 +931,7 @@ export default function App() {
       await putBook(updated);
       setActive(updated);
       setLibrary((books) => [
-        stripData(updated),
+        { ...(books.find((item) => item.id === updated.id) ?? stripData(updated)), lastOpenedAt: openedAt },
         ...books.filter((item) => item.id !== updated.id),
       ]);
     } catch (error) {

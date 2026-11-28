@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import type { BookMeta, BookRecord, VolumeIdentity } from "../types";
 import { getBook } from "./db";
 import { sha256Hex } from "./epub";
+import { LEGACY_VOLUME_GROUP_PREFIX } from "./legacyVolumes";
 
 function volumeNumber(title: string): number {
   return Number(title.match(/\s卷\s*(\d+)/)?.[1] ?? 0);
@@ -53,7 +54,8 @@ export async function findDerivedBook(
   if (known) return known;
 
   const candidates = library.filter((book) =>
-    !book.sourceKey && !book.groupId && book.format === "epub" && book.author === info.author &&
+    !book.sourceKey && (!book.groupId || book.groupId.startsWith(LEGACY_VOLUME_GROUP_PREFIX)) &&
+    book.format === "epub" && book.author === info.author &&
     (volume
       ? book.title.startsWith(`${volume.groupTitle} 卷`) && volumeNumber(book.title) === volume.volumeIndex
       : book.title === info.title),
