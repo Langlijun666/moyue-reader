@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BookMeta, BookRecord, Progress, ReaderSettings, VolumeIdentity } from "./types";
+import type { BookMeta, BookRecord, ImportResult, Progress, ReaderSettings, VolumeIdentity } from "./types";
+import { ensureDownloadActive } from "./lib/storeDownloads";
 import {
   deleteBook,
   getBackground,
@@ -182,6 +183,7 @@ export default function App() {
   const dragDepth = useRef(0);
   const scanningFolder = useRef(false);
   const libraryRef = useRef<BookMeta[]>([]);
+  const storeImportQueue = useRef<Promise<void>>(Promise.resolve());
   const scanFolderRef = useRef<(folder: string) => Promise<void>>(async () => undefined);
 
   useEffect(() => {
@@ -261,8 +263,8 @@ export default function App() {
 
   useEffect(() => {
     if (IS_ANDROID || !updater.isTauri || !updater.autoCheck || updateCheckedRef.current) return;
-    updateCheckedRef.current = true;
     const timer = window.setTimeout(() => {
+      updateCheckedRef.current = true;
       void updater.checkForUpdates();
     }, UPDATE_CHECK_DELAY_MS);
     return () => window.clearTimeout(timer);
@@ -457,16 +459,18 @@ export default function App() {
         coverUrl?: string;
         volume?: VolumeIdentity;
       } = {},
-    ): Promise<"added" | "updated" | "skipped" | "failed"> => {
+    ): Promise<ImportResult> => {
       const openAfter = options.open ?? true;
       const silent = options.silent ?? false;
       if (!isBookFileName(file.name)) {
-        if (!silent) setToast("请选择 .epub、.txt、.pdf、.mobi 或 .azw3 格式的书籍");
-        return "failed";
+        const message = "请选择 .epub、.txt、.pdf、.mobi 或 .azw3 格式的书籍";
+        if (!silent) setToast(message);
+        return { status: "failed", message };
       }
       if (file.size > BOOK_MAX_BYTES) {
-        if (!silent) setToast(`这本书超过 ${Math.round(BOOK_MAX_BYTES / 1024 / 1024)} MB，暂时无法导入`);
-        return "failed";
+        const message = `这本书超过 ${Math.round(BOOK_MAX_BYTES / 1024 / 1024)} MB，暂时无法导入`;
+        if (!silent) setToast(message);
+        return { status: "failed", message };
       }
 
       setBusy(true);
@@ -479,12 +483,16 @@ export default function App() {
             if (volumes.length) {
               const records: BookRecord[] = [];
               const now = Date.now();
+              let firstExisting: string | undefined;
               for (const volume of volumes) {
                 const info = await inspectEpub(volume.data, volume.name, volume.identity.sourceKey);
                 const existing = await findDerivedBook(
                   libraryRef.current, volume.identity.sourceKey, info, volume.data, volume.identity,
                 );
-                if (existing?.sourceKey && !existing.deletedAt) continue;
+                if (existing?.sourceKey && !existing.deletedAt) {
+                  firstExisting ??= existing.id;
+                  continue;
+                }
                 records.push({
                   ...info,
                   ...existing,
@@ -498,14 +506,18 @@ export default function App() {
                   deletedAt: undefined,
                 });
               }
-              if (!records.length) return "skipped";
+              if (!records.length && firstExisting) {
+                return { status: "skipped", count: volumes.length, bookId: firstExisting };
+              }
+              if (!records.length) throw new Error("没有可导入的分卷");
               await putBooks(records);
               const ids = new Set(records.map(({ id }) => id));
+              libraryRef.current = [...records.map(stripData), ...libraryRef.current.filter(({ id }) => !ids.has(id))];
               setLibrary((books) => [...records.map(stripData), ...books.filter((book) => !ids.has(book.id))]);
               setDeletedBooks((books) => books.filter((book) => !ids.has(book.id)));
               if (openAfter) setActive(records[0]);
               if (!silent) setToast(`已将 ${records.length} 卷加入书架`);
-              return "added";
+              return { status: "added", count: records.length, bookId: records[0].id };
             }
           } catch (error) {
             console.warn("EPUB 分卷未入库，将尝试导入原 EPUB", error);
@@ -517,7 +529,7 @@ export default function App() {
         const known = sourceKey && libraryRef.current.find((book) => book.sourceKey === sourceKey);
         if (known) {
           if (openAfter && !options.skipExisting) setActive(await getBook(known.id) ?? null);
-          return "skipped";
+          return { status: "skipped", count: 1, bookId: known.id };
         }
         const sourceFile = mobiData ? await mobiToEpubFile(mobiData, file.name) : file;
         const data = await sourceFile.arrayBuffer();
@@ -530,9 +542,9 @@ export default function App() {
               : await inspectEpub(data, sourceFile.name, sourceKey);
         const existing = sourceKey
           ? await findDerivedBook(libraryRef.current, sourceKey, info, data, options.volume)
-          : libraryRef.current.find((book) => book.id === info.id);
-        if (existing && options.skipExisting && !sourceKey) {
-          return "skipped";
+          : await getBook(info.id);
+        if (existing && !existing.deletedAt && options.skipExisting && !sourceKey) {
+          return { status: "skipped", count: 1, bookId: existing.id };
         }
         const now = Date.now();
         const record: BookRecord = {
@@ -567,6 +579,7 @@ export default function App() {
           }
         }
         await putBook(record);
+        libraryRef.current = [stripData(record), ...libraryRef.current.filter(({ id }) => id !== record.id)];
         setLibrary((books) => [stripData(record), ...books.filter((book) => book.id !== record.id)]);
         if (existing?.deletedAt) setDeletedBooks((books) => books.filter((book) => book.id !== record.id));
         if (openAfter) setActive(record);
@@ -575,15 +588,14 @@ export default function App() {
             ? `已保留原 EPUB，《${record.title}》已放上书架`
             : existing ? "已更新书架中的这本书" : `《${record.title}》已放上书架`);
         }
-        return existing ? "updated" : "added";
+        return { status: existing && !existing.deletedAt ? "updated" : "added", count: 1, bookId: record.id };
       } catch (error) {
         console.error(error);
-        if (!silent) {
-          setToast(usedOriginal
+        const message = usedOriginal
             ? "无法安全分卷，原 EPUB 也未能导入"
-            : "导入失败：无法读取文件或保存到书库");
-        }
-        return "failed";
+            : "导入失败：无法读取文件或保存到书库";
+        if (!silent) setToast(message);
+        return { status: "failed", message };
       } finally {
         setBusy(false);
       }
@@ -666,15 +678,17 @@ export default function App() {
   const batchImportFiles = async (files: FileList) => {
     let added = 0;
     let skipped = 0;
+    let failed = 0;
     for (const file of Array.from(files)) {
       const result = await importFile(file, { open: false, skipExisting: true, silent: true });
-      if (result === "added" || result === "updated") added += 1;
-      else if (result === "skipped") skipped += 1;
+      if (result.status === "added" || result.status === "updated") added += result.count;
+      else if (result.status === "skipped") skipped += result.count;
+      else failed += 1;
     }
     setToast(
-      skipped > 0
-        ? `批量导入完成：新增 ${added} 本，跳过 ${skipped} 本已在书架中的书`
-        : `批量导入完成：新增 ${added} 本`,
+      `批量导入完成：入库 ${added} 本` +
+      (skipped ? `，已在书架 ${skipped} 本` : "") +
+      (failed ? `，失败 ${failed} 个文件` : ""),
     );
   };
 
@@ -709,11 +723,11 @@ export default function App() {
         }
         try {
           const result = await importDroppedPath(path, true);
-          if (result === "added" || result === "updated") {
-            added += 1;
+          if (result.status === "added" || result.status === "updated") {
+            added += result.count;
             knownNames.add(name);
-          } else if (result === "skipped") {
-            skipped += 1;
+          } else if (result.status === "skipped") {
+            skipped += result.count;
             knownNames.add(name);
           } else {
             failed += 1;
@@ -896,8 +910,8 @@ export default function App() {
     }
   };
 
-  const openBookDirect = async (book: BookMeta) => {
-    if (busy) return;
+  const openBookDirect = async (book: Pick<BookMeta, "id">, fromStore = false) => {
+    if (busy && !fromStore) return;
     setBusy(true);
     try {
       const record = await getBook(book.id);
@@ -1252,16 +1266,22 @@ export default function App() {
       ) : null}
 
       <main className="workspace">
-        {onlineLibraryOpen && IS_ONLINE_EDITION && !active ? (
+        {IS_ONLINE_EDITION ? (
           <OnlineLibrary
-            open
+            open={onlineLibraryOpen && !active}
             onClose={() => setOnlineLibraryOpen(false)}
-            onImport={async (file, open = true, coverUrl, volume) => {
-              const result = await importFile(file, { open, coverUrl, volume });
-              if (result === "failed") throw new Error(`《${file.name}》未能保存到书库`);
+            onImport={(file, coverUrl, volume, signal) => {
+              const task = storeImportQueue.current.then(() => {
+                if (signal) ensureDownloadActive(signal);
+                return importFile(file, { open: false, coverUrl, volume, skipExisting: true, silent: true });
+              });
+              storeImportQueue.current = task.then(() => undefined, () => undefined);
+              return task;
             }}
+            onOpenBook={(id) => void openBookDirect({ id }, true)}
           />
-        ) : active ? (
+        ) : null}
+        {active ? (
           active.format === "pdf" ? (
             <PdfReader
               key={active.id}
@@ -1289,7 +1309,7 @@ export default function App() {
             onToggleTheme={toggleTheme}
           />
           )
-        ) : (
+        ) : onlineLibraryOpen && IS_ONLINE_EDITION ? null : (
           <FullShelf
             books={shelf}
             query={query}

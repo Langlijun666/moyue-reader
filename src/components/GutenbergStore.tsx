@@ -1,9 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-
-interface GutenbergStoreProps {
-  onImport: (file: File, open?: boolean) => Promise<void>;
-}
+import { downloadEpub, ensureDownloadActive, importResultLabel, readDownloadedBook, type StoreImportProps } from "../lib/storeDownloads";
 
 interface GutenbergBook {
   id: string;
@@ -59,7 +56,7 @@ async function loadBooks(feedXml: string): Promise<GutenbergBook[]> {
           cover: cover
             ? new URL(cover.getAttribute("href")!, GUTENBERG_ORIGIN).toString()
             : undefined,
-          epub: epub.getAttribute("href")!,
+          epub: new URL(epub.getAttribute("href")!, url).toString(),
         };
       } catch {
         return null;
@@ -69,15 +66,18 @@ async function loadBooks(feedXml: string): Promise<GutenbergBook[]> {
   return books.filter((book): book is GutenbergBook => book !== null);
 }
 
-export function GutenbergStore({ onImport }: GutenbergStoreProps) {
+export function GutenbergStore({ onImport, onOpenBook }: StoreImportProps) {
   const [query, setQuery] = useState("");
   const [books, setBooks] = useState<GutenbergBook[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  const activeDownload = useRef<AbortController | null>(null);
 
   const search = async (value = query) => {
     const term = value.trim() || "adventure";
-    if (busy) return;
+    if (busy || activeDownload.current) return;
     setQuery(term);
     setBusy(true);
     setError(null);
@@ -100,22 +100,33 @@ export function GutenbergStore({ onImport }: GutenbergStoreProps) {
   }, []);
 
   const download = async (book: GutenbergBook) => {
-    if (busy) return;
+    if (busy || activeDownload.current) return;
+    const controller = new AbortController();
+    activeDownload.current = controller;
     setBusy(true);
+    setDownloading(true);
     setError(null);
+    setNotice("");
     try {
-      const remote = await invoke<{ name: string; dataBase64: string }>("fetch_remote_book", {
-        url: book.epub,
-      });
-      const binary = atob(remote.dataBase64);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
+      const task = await downloadEpub(book.epub, book.title, false, controller.signal);
+      try {
+        const file = await readDownloadedBook(task.sources[0], controller.signal);
+        ensureDownloadActive(controller.signal);
+        const result = await onImport(file, undefined, undefined, controller.signal);
+        if (result.status === "failed") setError(result.message);
+        else {
+          setNotice(`《${book.title}》${importResultLabel(result)}`);
+          if (!controller.signal.aborted) onOpenBook(result.bookId);
+        }
+      } finally {
+        await task.finish();
       }
-      await onImport(new File([bytes], remote.name, { type: "application/epub+zip" }));
     } catch (downloadError) {
-      setError(downloadError instanceof Error ? downloadError.message : String(downloadError));
+      if (controller.signal.aborted) setNotice("已取消下载");
+      else setError(downloadError instanceof Error ? downloadError.message : String(downloadError));
     } finally {
+      activeDownload.current = null;
+      setDownloading(false);
       setBusy(false);
     }
   };
@@ -123,6 +134,10 @@ export function GutenbergStore({ onImport }: GutenbergStoreProps) {
   return (
     <>
       <div className="online-store__hero">
+        {downloading ? (
+          <button type="button" className="text-button" onClick={() => activeDownload.current?.abort()}>取消下载</button>
+        ) : null}
+        {notice ? <p role="status">{notice}</p> : null}
         <span className="eyebrow">PUBLIC DOMAIN</span>
         <h2>
           从公版书里，

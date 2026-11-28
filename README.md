@@ -10,19 +10,18 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.7](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.7) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.7_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.7](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.7) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.7_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.8](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.8) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.8_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.8](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.8) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.8_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
 
-### Windows 0.34.7 更新
+### Windows 0.34.8 更新
 
-- 重复导入同一原始 MOBI、AZW3 或自动分卷 EPUB 时复用书库记录。重新导入时，能验证来源的旧记录保留原有进度和笔记。
-- 自动分卷按原 EPUB 分组。在分卷列表点击「管理各卷」，可以单独分类、换封面或移入回收站。来源无法确认的旧卷保持独立。
-- 连续滚动按屏幕上实际可见的文本保存位置，重新打开或切换翻页和滚动模式时会恢复到对应段落。一个 EPUB 正文文件内的多个目录标题可以分别跳转。
-- 打开旧 TXT 时会按原文匹配进度、书签和划线。无法确认位置的书签和划线仍可在阅读助手中查看。
+- **Online 书城**：公版书和轻小说 EPUB 可独立下载和取消。切换书源或返回书架后，正在进行的任务会继续。
+- **导入反馈**：入库后显示实际结果。轻小说部分分卷入库失败时，可以单独重试这些文件。
+- **应用内更新**：Local 和 Online 各有独立的 GitHub 与 OSS 更新清单。自动模式优先尝试国内镜像，需要时切换到 GitHub，同版本更新包仍须通过签名校验。
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -49,7 +48,7 @@ Android 版源码和发布已拆到独立仓库：[moyue-android](https://github
 3. 设置 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`、`GRADLE_USER_HOME`（建议都放到非系统盘）
 4. `node scripts/build-android.mjs --apk --debug -t aarch64`
 
-Windows 非管理员无法创建符号链接，脚本会在失败后改用 Gradle 直接打包已编译的 `.so`；工程路径含中文时，脚本会自动补上 `android.overridePathCheck=true`。
+脚本会核对本次 APK 的包名、版本、架构、构建模式和签名。Windows ARM64 调试构建遇到符号链接权限错误时，只有本次刚生成的原生库可用于 Gradle 回退。中文路径所需的 Gradle 设置只在构建期间调整。
 
 ## 功能
 
@@ -60,7 +59,7 @@ Windows 非管理员无法创建符号链接，脚本会在失败后改用 Gradl
 - **书库管理**：批量导入、文件夹监视、重复提示、系列分组、批量分类与换封面。通过书库管理移入回收站的书可在 30 天内恢复
 - **EPUB 分卷**：大型 EPUB 通过正文和资源校验后自动分卷。同一原文件的卷在书架上合组，书库管理中显示各卷
 - **在线书城（Online 版）**：可浏览、搜索并下载第三方书目，包含线上书城、Project Gutenberg 公版书和轻小说文库
-- **自动更新**：启动静默检查、后台下载，下载完成后提示重启；支持跳过版本，更新包带签名校验
+- **自动更新**：支持后台检查与下载、跳过版本、选择更新源。自动模式可在国内镜像和 GitHub 之间切换，安装前验证更新签名
 - **下载镜像**：Windows 安装包同时发布到 GitHub Releases 和阿里云 OSS
 - **错误报告**：本地记录崩溃和异常，错误页面可重新加载、导出诊断；设置中可反馈问题或功能建议
 - **内置更新日志**：软件内查看当前版本和历史更新内容，更新后首次启动自动显示
@@ -197,6 +196,8 @@ npm run tauri:build:online
 │  └─ styles.css             # 主题与全部界面样式
 ├─ src-tauri/                # Tauri 2 / Rust
 │  ├─ src/lib.rs             # 应用入口、音乐目录与文件扫描命令
+│  ├─ src/store_commands.rs   # 原生书城请求、下载和分卷
+│  ├─ src/app_update.rs       # Windows 更新检查、下载和安装
 │  ├─ capabilities/          # 窗口权限
 │  ├─ icons/                 # 应用图标
 │  ├─ installer/             # 安装程序头图、侧边图和中文文案
@@ -241,14 +242,10 @@ Online 版可从左侧导航打开「书城」，并在顶部切换三个来源�
 - **公版书**：Project Gutenberg 的 OPDS 目录，直接下载公版 EPUB。
 - **轻小说文库**：浏览目录和榜单、搜索书名并下载 EPUB。
 
-选中一本书可以「下载并阅读」或「只放进书架」：
-
-- 线上书城的整本 TXT 按 500 章分段下载，合并时去掉每段重复的书名、作者、来源等页眉页脚，再转成 UTF-8 保存
-- 导入时按 `书名_作者.txt` 命名，书架能识别书名和作者，并把站点封面存进书库
-- 连载中的书站点不支持整本打包，程序会自动改走分段下载，不需要手动处理
-- 书城页面和下载都走 Rust 端请求：站点没有 CORS 头，WebView 里直接 `fetch` 读不到
-
-页面解析与下载逻辑在 `src/lib/onlineStore.ts`，界面在 `src/components/BookStore.tsx`，Rust 命令在 `src-tauri/src/lib.rs`。
+- 线上书城会按站点提供的下载分段合并 TXT，去掉重复的页眉页脚后以 UTF-8 入库。站点提供封面时会一并保存。
+- 公版书下载后导入书架。轻小说可选「下载 EPUB 并阅读」或「只放进书架」。两个来源的 EPUB 任务可独立取消。
+- 轻小说部分分卷入库失败时会显示失败数量。打开该书详情，选择「重试未入库文件」可继续导入剩余文件。
+- Rust 端校验各书源的请求地址、重定向和响应大小。超过导入上限时，应用会中止任务并提示原因。
 
 书城内容来自第三方站点，请在合法范围内使用。
 
@@ -273,7 +270,7 @@ Online 版可从左侧导航打开「书城」，并在顶部切换三个来源�
 
 ## 官网
 
-单页下载站源码位于 [`site/`](site/)，可直接上传到阿里云 OSS 静态托管，自动读取 `updates/latest.json` 和 `updates/online/latest.json` 获取两个版本的最新版本号。部署说明见 [site/README.md](site/README.md)。
+单页下载站源码位于 [`site/`](site/)，可直接上传到阿里云 OSS 静态托管。Windows 下载按钮按版本读取 OSS 清单，清单不可用时会尝试 GitHub Release。部署说明见 [site/README.md](site/README.md)。
 
 如果使用 GitHub Pages，地址为：<https://langlijun666.github.io/moyue-reader/>
 

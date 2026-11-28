@@ -70,6 +70,7 @@ jobs:
         run: npx tauri build --config src-tauri/tauri.online.conf.json --bundles nsis
 
       - name: Prepare release assets
+        id: prepare
         shell: pwsh
         run: |
           $version = $env:VERSION
@@ -91,19 +92,33 @@ jobs:
           }
           if (-not (Test-Path $setup)) { throw "installer not found: $setup" }
           $signature = (Get-Content "$setup.sig" -Raw).Trim()
+          if (-not $signature) { throw "installer signature is empty" }
+          $releaseHeading = [regex]::Escape("## $version")
+          $changelog = Get-Content -LiteralPath "CHANGELOG.md" -Raw -Encoding UTF8
+          $releaseSection = [regex]::Match($changelog, "(?ms)^$releaseHeading[ \t]*\r?\n(.*?)(?=^## |\z)")
+          $notes = if ($releaseSection.Success) { $releaseSection.Groups[1].Value.Trim() } else { "墨阅 $($env:EDITOR) $version" }
+          $githubUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$asset"
           $manifest = [ordered]@{
             version = $version
-            notes = "墨阅 $($env:EDITOR) $version"
+            notes = $notes
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = [ordered]@{
-              "windows-x86_64" = [ordered]@{ signature = $signature; url = $ossUrl }
+              "windows-x86_64" = [ordered]@{ signature = $signature; url = $githubUrl }
             }
           }
-          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-assets/oss" | Out-Null
+          $output = (Resolve-Path -LiteralPath "release-assets").ProviderPath
+          Set-Content -LiteralPath (Join-Path $output "notes.md") -Value $notes -Encoding utf8NoBOM
           Copy-Item $setup "release-assets/$asset"
           Copy-Item "$setup.sig" "release-assets/$asset.sig"
           [System.IO.File]::WriteAllText(
-            "release-assets/$manifestAsset",
+            (Join-Path $output $manifestAsset),
+            ($manifest | ConvertTo-Json -Depth 6 -Compress),
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+          $manifest.platforms["windows-x86_64"].url = $ossUrl
+          [System.IO.File]::WriteAllText(
+            (Join-Path $output "oss/latest.json"),
             ($manifest | ConvertTo-Json -Depth 6 -Compress),
             (New-Object System.Text.UTF8Encoding($false))
           )
@@ -122,7 +137,7 @@ jobs:
             # must replace the existing assets instead of creating a duplicate.
             gh release upload $env:TAG "release-assets/$env:INSTALLER" "release-assets/$env:INSTALLER.sig" "release-assets/$env:MANIFEST" --clobber
           } else {
-            gh release create $env:TAG "release-assets/$env:INSTALLER" "release-assets/$env:INSTALLER.sig" "release-assets/$env:MANIFEST" --title "Moyue $env:EDITOR $env:VERSION" --notes "Moyue $env:EDITOR $env:VERSION" --latest
+            gh release create $env:TAG "release-assets/$env:INSTALLER" "release-assets/$env:INSTALLER.sig" "release-assets/$env:MANIFEST" --title "Moyue $env:EDITOR $env:VERSION" --notes-file "release-assets/notes.md" --latest
           }
 
       - name: Publish rolling update release
@@ -138,6 +153,7 @@ jobs:
           gh release upload $rolling "release-assets/$env:MANIFEST" --clobber
 
       - name: Upload OSS
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         shell: pwsh
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
@@ -150,9 +166,8 @@ jobs:
           bucket = oss2.Bucket(auth, "https://oss-cn-hangzhou.aliyuncs.com", "moyue-release-files")
           prefix = os.environ["OSS_PREFIX"]
           installer = os.environ["INSTALLER"]
-          manifest = os.environ["MANIFEST"]
           bucket.put_object_from_file(f"{prefix}/{installer}", f"release-assets/{installer}")
           bucket.put_object_from_file(f"{prefix}/{installer}.sig", f"release-assets/{installer}.sig")
-          bucket.put_object_from_file(f"{prefix}/latest.json", f"release-assets/{manifest}")
+          bucket.put_object_from_file(f"{prefix}/latest.json", "release-assets/oss/latest.json")
           print("uploaded", prefix)
           '@ | python -

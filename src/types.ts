@@ -24,6 +24,10 @@ export type LibrarySort = "recent" | "author" | "series" | "added";
 
 export type BookFormat = "epub" | "txt" | "pdf";
 
+export type ImportResult =
+  | { status: "added" | "updated" | "skipped"; count: number; bookId: string }
+  | { status: "failed"; message: string };
+
 export interface VolumeIdentity {
   sourceKey: string;
   groupId: string;

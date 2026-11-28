@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { BOOK_MAX_BYTES } from "./constants";
 
 export const STORE_ORIGIN = "https://www.sudugu.cc";
 
@@ -318,19 +319,29 @@ export async function downloadStoreBook(
   if (segments.length === 0) {
     throw new Error("这本书暂时没有提供 TXT 下载");
   }
-  const parts: string[] = [];
+  const parts: Blob[] = [];
+  let received = 0;
+  let size = 0;
   for (let index = 0; index < segments.length; index += 1) {
+    const remainingBytes = BOOK_MAX_BYTES - received;
+    if (remainingBytes <= 0) throw new Error("整本书超过导入上限");
     onProgress(index + 1, segments.length);
     const encoded = await invoke<string>("fetch_store_segment", {
       url: segments[index].url,
+      remainingBytes,
     });
-    const part = cleanSegment(decodeSegment(base64ToBytes(encoded)));
-    if (part) parts.push(part);
+    const bytes = base64ToBytes(encoded);
+    received += bytes.byteLength;
+    if (received > BOOK_MAX_BYTES) throw new Error("整本书超过导入上限");
+    const part = cleanSegment(decodeSegment(bytes));
+    if (!part.trim()) continue;
+    const blob = new Blob([parts.length ? "\n\n" : "", part], { type: "text/plain" });
+    size += blob.size;
+    if (size > BOOK_MAX_BYTES) throw new Error("整本书转为 UTF-8 后超过导入上限");
+    parts.push(blob);
   }
-  const content = parts.join("\n\n");
-  if (!content.trim()) throw new Error("下载到的内容为空");
-  const bytes = new TextEncoder().encode(content);
-  return new File([bytes], buildFileName(book), { type: "text/plain" });
+  if (!parts.length) throw new Error("下载到的内容为空");
+  return new File(parts, buildFileName(book), { type: "text/plain" });
 }
 
 export async function openStorePage(url: string): Promise<void> {

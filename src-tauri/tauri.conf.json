@@ -31,7 +31,7 @@
         "scope": [
           "$APPDATA/music/**",
           "$APPLOCALDATA/neural/**",
-          "$APPLOCALDATA/wenku8-cache/**"
+          "$APPLOCALDATA/book-downloads/**"
         ]
       }
     }
@@ -73,8 +73,8 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg4MzhCQUY5Q0JENDJBOEMKUldTTUt0VEwrYm80aUNyMEh1ZmxKTElzNDRjZzVOUmkxRFlPK3pTTSt6K2dyRmVaaTRZay91Z0sK",
       "endpoints": [
-        "https://github.com/Langlijun666/moyue-reader/releases/latest/download/latest.json",
-        "https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/latest.json"
+        "https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/latest.json",
+        "https://github.com/Langlijun666/moyue-reader/releases/download/latest-local/latest.json"
       ],
       "windows": {
         "installMode": "quiet"

@@ -27,6 +27,7 @@ interface UpdateInfo {
 interface UpdateProgress {
   downloaded: number;
   total: number;
+  reset: boolean;
 }
 
 function readBoolean(key: string, fallback: boolean): boolean {
@@ -72,6 +73,7 @@ export function useUpdater() {
   );
   const [updateSource, setUpdateSourceState] = useState<UpdateSource>(readSource);
   const busyRef = useRef(false);
+  const downloadingRef = useRef(false);
 
   const setAutoCheck = useCallback((value: boolean) => {
     setAutoCheckState(value);
@@ -93,7 +95,8 @@ export function useUpdater() {
   }, []);
 
   const download = useCallback(async () => {
-    if (!isTauri) return;
+    if (!isTauri || downloadingRef.current) return;
+    downloadingRef.current = true;
     setPhase("downloading");
     setError(null);
     let received = 0;
@@ -104,8 +107,12 @@ export function useUpdater() {
         received = event.payload.downloaded;
         expected = event.payload.total;
         setDownloaded(received);
+        setTotal(expected);
+        if (event.payload.reset) {
+          setProgress(0);
+          return;
+        }
         if (expected > 0) {
-          setTotal(expected);
           // Keep the bar monotonic: chunked progress events can arrive out of
           // order and make the percentage jump backwards.
           setProgress((current) =>
@@ -126,13 +133,14 @@ export function useUpdater() {
       );
       setPhase("error");
     } finally {
+      downloadingRef.current = false;
       unlisten?.();
     }
   }, [isTauri]);
 
   const checkForUpdates = useCallback(
     async (manual = false) => {
-      if (!isTauri || busyRef.current) return;
+      if (!isTauri || busyRef.current || downloadingRef.current) return;
       busyRef.current = true;
       setError(null);
       setPhase("checking");

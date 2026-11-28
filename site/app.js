@@ -1,7 +1,6 @@
 const OSS_BASE = "https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com";
 const GITHUB_REPO = "Langlijun666/moyue-reader";
-// Used only when the OSS manifest cannot be read (for example without CORS).
-const FALLBACK_VERSIONS = { local: "0.34.5", online: "0.34.5" };
+const FALLBACK_VERSIONS = { local: "0.34.8", online: "0.34.8" };
 
 const editions = {
   local: {
@@ -10,7 +9,7 @@ const editions = {
     eyebrow: "一间只属于你的书房",
     cta: "下载 Local",
     ctaMeta: "本地版 · Windows 10 / 11",
-    installer: (version) => `${OSS_BASE}/updates/Moyue_${version}_x64-setup.exe`,
+    asset: (version) => `Moyue_${version}_x64-setup.exe`,
   },
   online: {
     title: "把书架，<br /><em>连到更大的<br />世界。</em>",
@@ -18,7 +17,7 @@ const editions = {
     eyebrow: "本地阅读 · 在线书城",
     cta: "下载 Online",
     ctaMeta: "线上书城 + 公版书 + 轻小说 · Windows 10 / 11",
-    installer: (version) => `${OSS_BASE}/updates/online/Moyue.Online_${version}_x64-setup.exe`,
+    asset: (version) => `Moyue.Online_${version}_x64-setup.exe`,
   },
 };
 
@@ -157,27 +156,35 @@ function applyDownload(edition, version, url) {
   }
 }
 
-async function resolveGithubVersion(edition) {
-  const releases = await fetchJson(
+function githubInstaller(edition, version) {
+  return `https://github.com/${GITHUB_REPO}/releases/download/${edition}-v${version}/${editions[edition].asset(version)}`;
+}
+
+let githubReleases;
+async function resolveGithubInstaller(edition) {
+  const releases = await (githubReleases ??= fetchJson(
     `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`,
     8000,
-  );
-  const prefix = edition === "local" ? "local-v" : "online-v";
-  const versions = (Array.isArray(releases) ? releases : [])
-    .map((release) => release.tag_name || "")
-    .filter((tag) => tag.startsWith(prefix))
-    .map((tag) => tag.slice(prefix.length))
-    .filter((version) => /^\d+\.\d+\.\d+$/.test(version))
+  ));
+  const prefix = `${edition}-v`;
+  const available = (Array.isArray(releases) ? releases : [])
+    .filter((release) => !release.draft && !release.prerelease && release.tag_name?.startsWith(prefix))
+    .flatMap((release) => {
+      const version = release.tag_name.slice(prefix.length);
+      if (!/^\d+\.\d+\.\d+$/.test(version)) return [];
+      const url = githubInstaller(edition, version);
+      return release.assets?.some((asset) => asset.browser_download_url === url) ? [{ version, url }] : [];
+    })
     .sort((left, right) => {
-      const a = left.split(".").map(Number);
-      const b = right.split(".").map(Number);
+      const a = left.version.split(".").map(Number);
+      const b = right.version.split(".").map(Number);
       return b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
     });
-  return versions[0] || null;
+  return available[0];
 }
 
 async function resolveEditionDownloads() {
-  for (const [edition, config] of Object.entries(editions)) {
+  await Promise.all(Object.keys(editions).map(async (edition) => {
     const manifestUrl =
       edition === "local"
         ? `${OSS_BASE}/updates/latest.json`
@@ -189,23 +196,23 @@ async function resolveEditionDownloads() {
         manifest?.platforms?.["windows-x86_64"];
       if (manifest?.version && platform?.url) {
         applyDownload(edition, manifest.version, platform.url);
-        continue;
+        return;
       }
     } catch {
       // OSS CORS may be closed for github.io; try the release tags next.
     }
     try {
-      const version = await resolveGithubVersion(edition);
-      if (version) {
-        applyDownload(edition, version, config.installer(version));
-        continue;
+      const backup = await resolveGithubInstaller(edition);
+      if (backup) {
+        applyDownload(edition, backup.version, backup.url);
+        return;
       }
     } catch {
       // Rate limited or offline: fall back to the built-in version.
     }
     const fallbackVersion = FALLBACK_VERSIONS[edition];
-    applyDownload(edition, fallbackVersion, config.installer(fallbackVersion));
-  }
+    applyDownload(edition, fallbackVersion, githubInstaller(edition, fallbackVersion));
+  }));
 }
 
 resolveEditionDownloads();

@@ -7,7 +7,8 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/latest.json"
+        "https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/latest.json",
+        "https://github.com/Langlijun666/moyue-reader/releases/download/latest-online/latest-online.json"
       ]
     }
   },

@@ -6,8 +6,8 @@
 
 1. 构建 Windows NSIS 安装包
 2. 上传 GitHub Release
-3. 生成指向 OSS 的 `latest.json`
-4. 上传安装包、签名和 `latest.json` 到 OSS
+3. 更新 GitHub 的发行版专用清单，安装包指向对应的 GitHub Release
+4. 向 OSS 上传同一安装包及签名，再更新指向 OSS 安装包的 `latest.json`
 5. 通过 Tauri 签名保证 OSS 文件没有被篡改
 
 ### 一次性配置
@@ -40,13 +40,13 @@ TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 ### 发布
 
-先更新 `CHANGELOG.md`、README 下载链接和 `versions/` 下对应的版本记录，提交发布所需变更。标签中的版本号用于工作流构建时同步包版本。
+先更新 `CHANGELOG.md`、README 下载链接和 `versions/` 下对应的版本记录。将发布提交同步到 `main`，再从该提交创建标签。工作流使用标签中的版本号同步安装包版本。
 
 ```powershell
-$version = "0.34.7"
+$version = "0.34.8"
 git tag "local-v$version"
 git tag "online-v$version"
-git push --atomic origin main "local-v$version" "online-v$version"
+git push --atomic origin "local-v$version" "online-v$version"
 ```
 
 两个工作流成功后，确认对应 GitHub Release 含安装包、签名和更新清单，并检查两个 OSS 清单中的版本号与安装包下载地址。 [Local 清单](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/latest.json) · [Online 清单](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/latest.json)
@@ -74,4 +74,4 @@ tts/vits-melo-tts-zh_en.tar.bz2
 https://langlijun666.github.io/moyue-reader/
 ```
 
-下载按钮会自动读取版本，并指向 OSS 安装包。
+下载按钮优先读取 OSS 清单。清单不可用时，从 GitHub Release 查找对应版本的安装包。

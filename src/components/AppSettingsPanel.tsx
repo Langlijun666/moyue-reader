@@ -481,7 +481,7 @@ export function AppSettingsPanel({
                 </div>
                 <small>
                   {updateSource === "auto"
-                    ? "国内镜像优先，失败后自动尝试 GitHub"
+                    ? "优先使用国内镜像，检查或下载失败时尝试备用源"
                     : updateSource === "mirror"
                       ? "只从阿里云 OSS 检查更新"
                       : "只从 GitHub 检查更新"}

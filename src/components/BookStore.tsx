@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
+import { importResultLabel, type StoreImportProps } from "../lib/storeDownloads";
 import {
   STORE_CATEGORIES,
   downloadStoreBook,
@@ -10,10 +11,6 @@ import {
   type StoreBook,
 } from "../lib/onlineStore";
 
-interface BookStoreProps {
-  onImport: (file: File, open?: boolean, coverUrl?: string) => Promise<void>;
-}
-
 function errorMessage(error: unknown, fallback: string): string {
   if (typeof error === "string" && error.trim()) return error;
   if (error instanceof Error && error.message) return error.message;
@@ -22,7 +19,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 const SKELETON_COUNT = 10;
 
-export function BookStore({ onImport }: BookStoreProps) {
+export function BookStore({ onImport, onOpenBook }: StoreImportProps) {
   const [category, setCategory] = useState<string>(STORE_CATEGORIES[0].id);
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
@@ -39,6 +36,7 @@ export function BookStore({ onImport }: BookStoreProps) {
   const [downloading, setDownloading] = useState<{ id: string; label: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const downloadActive = useRef(false);
   const gridRef = useRef<HTMLDivElement>(null);
   // Escape restores the input and blurs it; the blur must not commit the value
   // that was typed before the restore.
@@ -122,7 +120,8 @@ export function BookStore({ onImport }: BookStoreProps) {
   };
 
   const startDownload = async (book: StoreBook, openAfter: boolean) => {
-    if (downloading) return;
+    if (downloadActive.current) return;
+    downloadActive.current = true;
     setDetailError(null);
     setNotice(null);
     setDownloading({ id: book.id, label: "正在准备下载…" });
@@ -144,15 +143,16 @@ export function BookStore({ onImport }: BookStoreProps) {
         }
       }
       setDownloading({ id: book.id, label: "正在放进书架…" });
-      await onImport(file, openAfter, cover);
-      if (openAfter) {
-        setDetail(null);
-      } else {
-        setNotice(`《${book.title}》已经放进书架`);
+      const result = await onImport(file, cover);
+      if (result.status === "failed") setDetailError(result.message);
+      else {
+        setNotice(`《${book.title}》${importResultLabel(result)}`);
+        if (openAfter) onOpenBook(result.bookId);
       }
     } catch (downloadError) {
       setDetailError(errorMessage(downloadError, "下载失败，请稍后再试"));
     } finally {
+      downloadActive.current = false;
       setDownloading(null);
     }
   };
