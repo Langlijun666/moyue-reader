@@ -10,14 +10,14 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.9](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.9) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.9_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.10](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.10) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.10_x64-setup.exe) |
 | Online | 本地阅读，另带在线书城 | [Online 0.34.10](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.10) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.10_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
 
-### Windows Online 0.34.10 更新
+### Windows 0.34.10 更新
 
 - 修复旧版自动分卷升级后散开的情况。书架会核对 EPUB 的生成标记、卷号和入库批次，重新叠放可识别的旧卷，并沿用原有阅读进度、书签和笔记。
 - EPUB 仍在加载时返回书架，会停止排队中的渲染任务。
