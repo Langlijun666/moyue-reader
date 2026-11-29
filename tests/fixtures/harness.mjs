@@ -3,13 +3,13 @@ import { createRoot } from "react-dom/client";
 import JSZip from "jszip";
 import { EpubCFI } from "epubjs";
 import * as db from "../../src/lib/db";
-import { applyBackup } from "../../src/lib/backup";
+import { applyBackup, createBackupBase64, readBackupFile } from "../../src/lib/backup";
 import { splitOversizedEpub } from "../../src/lib/epubSplit";
 import { findDerivedBook } from "../../src/lib/derivedBook";
 import { inspectEpub } from "../../src/lib/epub";
 import { parseSourceChapters, renderTxtChapter } from "../../src/lib/txt";
 import { createTxtAnchorResolver } from "../../src/lib/txtAnchors";
-import { PROGRESS_KEY } from "../../src/lib/storage";
+import { DEFAULT_SETTINGS, PINNED_BOOKS_KEY, PROGRESS_KEY } from "../../src/lib/storage";
 import { NeuralChunks } from "../../src/lib/neuralChunks";
 import { inspectPdf, openPdf } from "../../src/lib/pdf";
 import { PdfReader } from "../../src/components/PdfReader";
@@ -41,10 +41,12 @@ async function transactionRollback() {
 async function backupRollback() {
   const before = JSON.stringify({ keep: { cfi: "old", chapter: "original", percent: 0.3, updatedAt: 1 } });
   localStorage.setItem(PROGRESS_KEY, before);
+  localStorage.setItem(PINNED_BOOKS_KEY, '["local-pin"]');
   const backup = {
     manifest: {
       progress: { keep: { cfi: "new", chapter: "replacement", percent: 0.6, updatedAt: 2 } },
       categories: { categories: [], assignments: {} },
+      pinnedBookIds: ["first"],
     },
     records: [record("first"), record("second")],
     fonts: [{ id: "font", name: "fixture", data: bytes(), createdAt: 2 }], backgrounds: [],
@@ -64,10 +66,16 @@ async function backupRollback() {
     IDBObjectStore.prototype.put = write;
   }
   const failed = [sawFirst, rejected, localStorage.getItem(PROGRESS_KEY) === before,
-    Boolean(await db.getBook("first")), (await db.listFonts()).length, Boolean(await db.getPendingRestore())];
+    Boolean(await db.getBook("first")), (await db.listFonts()).length, Boolean(await db.getPendingRestore()),
+    localStorage.getItem(PINNED_BOOKS_KEY) === '["local-pin"]'];
   await applyBackup(backup);
-  return { failed, books: (await db.listBooks()).length, fonts: (await db.listFonts()).length,
-    progress: JSON.parse(localStorage.getItem(PROGRESS_KEY)).keep.cfi };
+  const books = await db.listBooks();
+  const archive = await createBackupBase64(books, {}, backup.manifest.categories, DEFAULT_SETTINGS, "fixture");
+  const data = Uint8Array.from(atob(archive), (character) => character.charCodeAt(0));
+  const exported = await readBackupFile(new File([data], "fixture.zip"));
+  return { failed, books: books.length, fonts: (await db.listFonts()).length,
+    progress: JSON.parse(localStorage.getItem(PROGRESS_KEY)).keep.cfi,
+    pins: JSON.parse(localStorage.getItem(PINNED_BOOKS_KEY)), exportedPins: exported.manifest.pinnedBookIds };
 }
 
 async function prepareInterruptedRestore() {

@@ -8,6 +8,7 @@ import type {
 
 export const SETTINGS_KEY = "moyue.settings.v1";
 export const PROGRESS_KEY = "moyue.progress.v1";
+export const PINNED_BOOKS_KEY = "moyue.pinnedBooks.v1";
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
   theme: "paper",
@@ -102,6 +103,15 @@ export function saveProgress(id: string, progress: Progress): void {
     localStorage.setItem(PROGRESS_KEY, JSON.stringify(map));
   } catch {
     // Progress is best-effort; never block reading on it.
+  }
+}
+
+export function loadPinnedBookIds(): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(PINNED_BOOKS_KEY) ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0) : []);
+  } catch {
+    return new Set();
   }
 }
 

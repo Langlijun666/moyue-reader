@@ -33,6 +33,7 @@ export type IconName =
   | "download"
   | "upload"
   | "bookmark"
+  | "pin"
   | "pen"
   | "chart"
   | "copy"
@@ -132,6 +133,7 @@ const paths: Record<IconName, React.ReactNode> = {
     </>
   ),
   "chevron-down": <path d="m6 9 6 6 6-6" />,
+  pin: <path d="M16 3H8m7 0v6l4 4v2H5v-2l4-4V3m3 12v6" />,
   image: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

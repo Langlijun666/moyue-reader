@@ -39,7 +39,7 @@ import {
   type Category,
   type CategoryData,
 } from "./lib/categories";
-import { loadProgressMap, loadSettings, saveProgress, saveSettings } from "./lib/storage";
+import { loadPinnedBookIds, loadProgressMap, loadSettings, PINNED_BOOKS_KEY, saveProgress, saveSettings } from "./lib/storage";
 import { AppRail } from "./components/AppRail";
 import { LibraryManager } from "./components/LibraryManager";
 import type { LibrarySort } from "./types";
@@ -49,6 +49,7 @@ import { OnlineLibrary } from "./components/OnlineLibrary";
 import { IS_ONLINE_EDITION } from "./edition";
 import { IS_ANDROID } from "./lib/platform";
 import { FullShelf } from "./components/FullShelf";
+import { isQuickOpenShortcut, QuickOpen } from "./components/QuickOpen";
 import { VolumePicker } from "./components/VolumePicker";
 import { MusicPlayer } from "./components/MusicPlayer";
 import { CategoryManager } from "./components/CategoryManager";
@@ -82,6 +83,7 @@ export default function App() {
   const updater = useUpdater();
   const updateCheckedRef = useRef(false);
   const [progressMap, setProgressMap] = useState<Record<string, Progress>>(loadProgressMap);
+  const [pinnedBookIds, setPinnedBookIds] = useState(loadPinnedBookIds);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -103,6 +105,7 @@ export default function App() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [libraryManagerOpen, setLibraryManagerOpen] = useState(false);
   const [onlineLibraryOpen, setOnlineLibraryOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   const [volumePicker, setVolumePicker] = useState<{ title: string; books: BookMeta[] } | null>(null);
   const [deletedBooks, setDeletedBooks] = useState<BookMeta[]>([]);
   const [sortBy, setSortBy] = useState<LibrarySort>(() => {
@@ -123,9 +126,8 @@ export default function App() {
   const [watchStatus, setWatchStatus] = useState("");
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [sponsorOpen, setSponsorOpen] = useState(false);
-  const hasOverlay =
-    Boolean(active) ||
-    onlineLibraryOpen ||
+  const quickOpenBlocked =
+    (onlineLibraryOpen && !active) ||
     Boolean(volumePicker) ||
     libraryManagerOpen ||
     categoryManagerOpen ||
@@ -136,8 +138,10 @@ export default function App() {
     uninstallOpen ||
     sponsorOpen ||
     musicOpen;
+  const hasOverlay = Boolean(active) || quickOpen || quickOpenBlocked;
   const backStateRef = useRef({
     active: false,
+    quickOpen: false,
     onlineLibraryOpen: false,
     volumePicker: false,
     libraryManagerOpen: false,
@@ -152,6 +156,7 @@ export default function App() {
   });
   backStateRef.current = {
     active: Boolean(active),
+    quickOpen,
     onlineLibraryOpen,
     volumePicker: Boolean(volumePicker),
     libraryManagerOpen,
@@ -275,10 +280,14 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     const handleBack = () => {
+      const state = backStateRef.current;
+      if (state.quickOpen) {
+        setQuickOpen(false);
+        return;
+      }
       const event = new CustomEvent("moyue:android-back", { cancelable: true });
       window.dispatchEvent(event);
       if (event.defaultPrevented) return;
-      const state = backStateRef.current;
       if (state.volumePicker) {
         setVolumePicker(null);
         return;
@@ -380,6 +389,18 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const handleQuickOpenShortcut = useCallback((event: KeyboardEvent) => {
+    if (quickOpenBlocked || busy || !isQuickOpenShortcut(event)) return false;
+    event.preventDefault();
+    setQuickOpen(true);
+    return true;
+  }, [busy, quickOpenBlocked]);
+
+  useEffect(() => {
+    window.addEventListener("keydown", handleQuickOpenShortcut);
+    return () => window.removeEventListener("keydown", handleQuickOpenShortcut);
+  }, [handleQuickOpenShortcut]);
+
   useEffect(() => {
     try {
       localStorage.setItem("moyue.sidebarHidden.v1", sidebarHidden ? "1" : "0");
@@ -404,6 +425,15 @@ export default function App() {
     () => [...library].sort((a, b) => compareBooks(a, b, sortBy)),
     [library, sortBy],
   );
+  const continueReading = useMemo(() => {
+    let latest: { book: BookMeta; progress: Progress } | undefined;
+    for (const book of library) {
+      const progress = progressMap[book.id];
+      if (!progress?.cfi || !Number.isFinite(progress.updatedAt)) continue;
+      if (!latest || progress.updatedAt > latest.progress.updatedAt) latest = { book, progress };
+    }
+    return latest;
+  }, [library, progressMap]);
   const shelf = useMemo(() => {
     const grouped = new Map<string, BookMeta[]>();
     for (const book of library) {
@@ -422,12 +452,28 @@ export default function App() {
           title: hasVolumes ? representative.groupTitle || representative.title : representative.title,
           addedAt: books.reduce((latest, book) => Math.max(latest, book.addedAt), representative.addedAt),
           progress: progressMap[representative.id],
+          pinned: books.some((book) => pinnedBookIds.has(book.id)),
           volumeCount: books.length,
           members: books,
         };
       })
-      .sort((a, b) => compareBooks(a, b, sortBy));
-  }, [library, progressMap, sortBy]);
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || compareBooks(a, b, sortBy));
+  }, [library, progressMap, pinnedBookIds, sortBy]);
+
+  const toggleShelfPin = (members: BookMeta[], pinned: boolean) => {
+    // Member IDs survive changes to a stack's representative and legacy grouping.
+    const next = new Set(pinnedBookIds);
+    for (const { id } of members) {
+      if (pinned) next.delete(id);
+      else next.add(id);
+    }
+    try {
+      localStorage.setItem(PINNED_BOOKS_KEY, JSON.stringify([...next]));
+      setPinnedBookIds(next);
+    } catch {
+      setToast("置顶状态保存失败，请重试");
+    }
+  };
 
   const shelfAssignments = useMemo(
     () => Object.fromEntries(shelf.map(({ id, members }) => [
@@ -1160,7 +1206,7 @@ export default function App() {
         throw new Error("备份中没有书籍");
       }
       const confirmed = window.confirm(
-        `将恢复 ${parsed.records.length} 本书，并合并阅读进度、分类、书签、划线笔记、统计和外观设置。\n\n现有书籍不会被删除；恢复前会先自动备份当前书库。`,
+        `将恢复 ${parsed.records.length} 本书，并合并阅读进度、分类、书架置顶、书签、划线笔记、统计和外观设置。\n\n现有书籍不会被删除；恢复前会先自动备份当前书库。`,
       );
       if (!confirmed) return;
 
@@ -1175,6 +1221,7 @@ export default function App() {
       setActive(null);
       await applyBackup(parsed);
       setProgressMap(loadProgressMap());
+      setPinnedBookIds(loadPinnedBookIds());
       setCategoryData(loadCategoryData());
       setSettings(loadSettings());
       const restoredHighlights = Object.values(parsed.manifest.highlights ?? {}).reduce(
@@ -1312,11 +1359,16 @@ export default function App() {
             onToggleSidebar={() => setSidebarHidden((hidden) => !hidden)}
             onOpenMusic={() => setMusicOpen(true)}
             onToggleTheme={toggleTheme}
+            onQuickOpenShortcut={handleQuickOpenShortcut}
           />
           )
         ) : onlineLibraryOpen && IS_ONLINE_EDITION ? null : (
           <FullShelf
             books={shelf}
+            continueReading={continueReading}
+            onContinue={(book) => void openBookDirect(book)}
+            onQuickOpen={() => setQuickOpen(true)}
+            onTogglePin={toggleShelfPin}
             query={query}
             onQueryChange={setQuery}
             categories={categoryData.categories}
@@ -1502,6 +1554,18 @@ export default function App() {
           setLibraryManagerOpen(true);
         }}
       />
+
+      {quickOpen ? (
+        <QuickOpen
+          books={library}
+          progressMap={progressMap}
+          onClose={() => setQuickOpen(false)}
+          onOpen={(book) => {
+            setQuickOpen(false);
+            if (book.id !== active?.id) void openBookDirect(book);
+          }}
+        />
+      ) : null}
 
       <SponsorDialog
         open={sponsorOpen}

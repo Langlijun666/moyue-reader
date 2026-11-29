@@ -21,7 +21,7 @@ import { loadStats, mergeStats, STATS_STORAGE_KEY } from "./stats";
 import type { ReadingStats } from "./stats";
 import type { BookMeta, BookRecord, Progress, ReaderSettings } from "../types";
 import { CATEGORY_STORAGE_KEY, loadCategoryData, type CategoryData } from "./categories";
-import { loadProgressMap, loadSettings, PROGRESS_KEY, SETTINGS_KEY } from "./storage";
+import { loadPinnedBookIds, loadProgressMap, loadSettings, PINNED_BOOKS_KEY, PROGRESS_KEY, SETTINGS_KEY } from "./storage";
 
 export interface BackupFontMeta {
   id: string;
@@ -46,6 +46,7 @@ export interface BackupManifest {
   books: BookMeta[];
   progress: Record<string, Progress>;
   categories: CategoryData;
+  pinnedBookIds?: string[];
   settings: ReaderSettings | null;
   bookmarks?: Record<string, Bookmark[]>;
   highlights?: Record<string, Highlight[]>;
@@ -114,6 +115,9 @@ export function applyBackup(backup: RestoredBackup): Promise<void> {
     };
     if (manifest.settings) {
       next[SETTINGS_KEY] = JSON.stringify({ ...loadSettings(), ...manifest.settings });
+    }
+    if (manifest.pinnedBookIds?.length) {
+      next[PINNED_BOOKS_KEY] = JSON.stringify([...new Set([...loadPinnedBookIds(), ...manifest.pinnedBookIds])]);
     }
 
     const snapshot: RestoreSnapshot = {};
@@ -222,6 +226,7 @@ export async function createBackupBase64(
     compression: "DEFLATE",
   });
 
+  const pinnedBookIds = loadPinnedBookIds();
   const manifest: BackupManifest = {
     format: "moyue-backup",
     version: 2,
@@ -230,6 +235,7 @@ export async function createBackupBase64(
     books: records.map(({ data: _data, ...meta }) => meta),
     progress,
     categories,
+    pinnedBookIds: records.filter((record) => pinnedBookIds.has(record.id)).map((record) => record.id),
     settings,
     bookmarks,
     highlights,
@@ -336,6 +342,10 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
   }
   const settings = manifest.settings ?? null;
   if (settings !== null && !isRecord(settings)) throw new Error("备份中的设置损坏");
+  const pinnedBookIds = manifest.pinnedBookIds ?? [];
+  if (!Array.isArray(pinnedBookIds) || !pinnedBookIds.every((id) => safeId(id) && seenIds.has(id))) {
+    throw new Error("备份中的书架置顶数据损坏");
+  }
 
   const fonts: FontRecord[] = [];
   for (const meta of Array.isArray(manifest.fonts) ? manifest.fonts : []) {
@@ -410,6 +420,7 @@ export async function readBackupFile(file: File): Promise<RestoredBackup> {
       books: records.map(({ data: _data, ...meta }) => meta),
       progress,
       categories,
+      pinnedBookIds,
       settings,
       bookmarks: bookmarks ?? {},
       highlights: highlights ?? {},

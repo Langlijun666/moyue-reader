@@ -5,6 +5,7 @@ interface ModalProps {
   open: boolean;
   onClose: () => void;
   ariaLabel: string;
+  ariaModal?: boolean;
   layerClassName?: string;
   className?: string;
   children: ReactNode;
@@ -14,6 +15,7 @@ export function Modal({
   open,
   onClose,
   ariaLabel,
+  ariaModal,
   layerClassName = "modal-backdrop",
   className,
   children,
@@ -71,6 +73,7 @@ export function Modal({
         className={className}
         role="dialog"
         aria-label={ariaLabel}
+        aria-modal={ariaModal}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div

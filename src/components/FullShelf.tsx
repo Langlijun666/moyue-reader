@@ -6,8 +6,14 @@ import { BookCover } from "./BookCover";
 import { Icon } from "./Icons";
 import { IS_ANDROID } from "../lib/platform";
 
+type ShelfBook = BookMeta & { progress?: Progress; members: BookMeta[]; pinned: boolean };
+
 interface FullShelfProps {
-  books: (BookMeta & { progress?: Progress; members: BookMeta[] })[];
+  books: ShelfBook[];
+  continueReading?: { book: BookMeta; progress: Progress };
+  onContinue: (book: BookMeta) => void;
+  onQuickOpen: () => void;
+  onTogglePin: (members: BookMeta[], pinned: boolean) => void;
   query: string;
   onQueryChange: (value: string) => void;
   categories: Category[];
@@ -30,6 +36,10 @@ interface FullShelfProps {
 
 export function FullShelf({
   books,
+  continueReading,
+  onContinue,
+  onQuickOpen,
+  onTogglePin,
   query,
   onQueryChange,
   categories,
@@ -97,6 +107,17 @@ export function FullShelf({
             导入书籍
           </button>
           <button
+            type="button"
+            className="icon-button"
+            onClick={onQuickOpen}
+            disabled={busy}
+            title="快速打开 (Ctrl+K)"
+            aria-label="快速打开"
+            aria-keyshortcuts="Control+K Meta+K"
+          >
+            <Icon name="search" size={18} />
+          </button>
+          <button
             className="icon-button desktop-only"
             onClick={onOpenMusic}
             title="音乐"
@@ -116,6 +137,30 @@ export function FullShelf({
           <span>{layout === "grid" ? "列表" : "网格"}</span>
         </button>
       </header>
+
+      {continueReading && !normalized && (viewMode === "all" || selectedCategoryId === "all") ? (
+        <button
+          type="button"
+          className="shelf-continue"
+          onClick={() => onContinue(continueReading.book)}
+          disabled={busy}
+        >
+          <span aria-hidden="true">
+            <BookCover
+              title={continueReading.book.title}
+              author={continueReading.book.author}
+              cover={continueReading.book.cover}
+              size="small"
+            />
+          </span>
+          <span className="shelf-continue__details">
+            <span className="shelf-continue__label">继续阅读</span>
+            <strong>{continueReading.book.title}</strong>
+            <span className="shelf-continue__chapter">{continueReading.progress.chapter}</span>
+          </span>
+          <span className="shelf-continue__progress">{percentLabel(continueReading.progress.percent)}</span>
+        </button>
+      ) : null}
 
       <div className="full-shelf__toolbar">
         <label className="search-field full-shelf__search">
@@ -234,6 +279,7 @@ export function FullShelf({
               >
                 <div className="shelf-tile__cover">
                   <BookCover title={book.title} author={book.author} cover={book.cover} size="large" />
+                  <ShelfPinButton book={book} className="shelf-tile__action shelf-tile__pin" onTogglePin={onTogglePin} />
                   {book.members.length === 1 ? <div className="shelf-tile__actions">
                     <button
                       type="button"
@@ -336,52 +382,86 @@ export function FullShelf({
                     <span>{formatBytes(book.size)}</span>
                   </div>
                 </div>
-                {book.members.length === 1 ? <div className="shelf-row__actions">
-                  <button
-                    type="button"
-                    className="shelf-row__action"
-                    title="加入分类"
-                    aria-label={`把《${book.title}》加入分类`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onAssignCategories(book);
-                    }}
-                    onKeyDown={(event) => event.stopPropagation()}
-                  >
-                    <Icon name="tag" size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="shelf-row__action"
-                    title="更换封面"
-                    aria-label={`为《${book.title}》更换封面`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onChangeCover(book);
-                    }}
-                    onKeyDown={(event) => event.stopPropagation()}
-                  >
-                    <Icon name="image" size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="shelf-row__action shelf-row__action--danger"
-                    title="从书架移除"
-                    aria-label={`移除《${book.title}》`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onDelete(book);
-                    }}
-                    onKeyDown={(event) => event.stopPropagation()}
-                  >
-                    <Icon name="trash" size={15} />
-                  </button>
-                </div> : null}
+                <div className="shelf-row__actions">
+                  <ShelfPinButton book={book} className="shelf-row__action" onTogglePin={onTogglePin} />
+                  {book.members.length === 1 ? (
+                    <>
+                      <button
+                        type="button"
+                        className="shelf-row__action"
+                        title="加入分类"
+                        aria-label={`把《${book.title}》加入分类`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAssignCategories(book);
+                        }}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <Icon name="tag" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="shelf-row__action"
+                        title="更换封面"
+                        aria-label={`为《${book.title}》更换封面`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onChangeCover(book);
+                        }}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <Icon name="image" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="shelf-row__action shelf-row__action--danger"
+                        title="从书架移除"
+                        aria-label={`移除《${book.title}》`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onDelete(book);
+                        }}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </>
+                  ) : null}
+                </div>
               </article>
             );
           })}
         </div>
       )}
     </section>
+  );
+}
+
+function ShelfPinButton({
+  book,
+  className,
+  onTogglePin,
+}: {
+  book: ShelfBook;
+  className: string;
+  onTogglePin: FullShelfProps["onTogglePin"];
+}) {
+  return (
+    <button
+      type="button"
+      className={`${className} shelf-pin`}
+      title={book.pinned ? "取消置顶" : "置顶常读"}
+      aria-label={`置顶《${book.title}》`}
+      aria-pressed={book.pinned}
+      onClick={(event) => {
+        event.stopPropagation();
+        onTogglePin(book.members, book.pinned);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+      }}
+    >
+      <Icon name="pin" size={15} />
+    </button>
   );
 }

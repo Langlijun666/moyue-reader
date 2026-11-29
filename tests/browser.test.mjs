@@ -86,7 +86,8 @@ test("IndexedDB reports an abort after request success and leaves no book", { ti
 
 test("a failed restore rolls back the database and reading progress and can be retried", { timeout: 25_000 }, async () => {
   assert.deepEqual(await core("backupRollback"), {
-    failed: [true, true, true, false, 0, false], books: 2, fonts: 1, progress: "new",
+    failed: [true, true, true, false, 0, false, true], books: 2, fonts: 1, progress: "new",
+    pins: ["local-pin", "first"], exportedPins: ["first"],
   });
 });
 
@@ -152,6 +153,105 @@ test("Online stacks existing generated volumes and preserves a separate book and
     assert.ok(!Object.keys(saved).some((key) => key.startsWith("legacy-split:")));
   }, { mode: "online" });
 });
+
+for (const mode of ["local", "online"]) {
+  test(`${mode} continues the last-read volume directly from the shelf`, { timeout: 30_000 }, async () => {
+    await withPage(async (page) => {
+      await page.goto(origin + fixture);
+      await page.evaluate(() => window.regressions.prepareLegacyVolumes());
+      await page.goto(origin);
+      const resume = page.getByRole("button", { name: /继续阅读/ });
+      await resume.getByText("原有位置").waitFor();
+      assert.equal(await resume.getByText("30%", { exact: true }).count(), 1);
+      await resume.click();
+      await page.locator(".reader__title").filter({ hasText: "第02卷序章" }).waitFor();
+      assert.equal(await page.getByRole("dialog", { name: /分卷/ }).count(), 0);
+    }, { mode });
+  });
+
+  test(`${mode} quickly opens a specific volume from the shelf and from inside an EPUB`, { timeout: 35_000 }, async () => {
+    await withPage(async (page) => {
+      await page.goto(origin + fixture);
+      await page.evaluate(() => window.regressions.prepareLegacyVolumes());
+      await page.goto(origin);
+      const quickButton = page.getByRole("button", { name: "快速打开", exact: true });
+      const dialog = page.getByRole("dialog", { name: "快速打开" });
+      const search = dialog.getByRole("combobox", { name: "搜索本地书籍" });
+      const stack = page.locator(".full-shelf__grid").getByRole("heading", { name: "旧版测试小说", exact: true });
+      await stack.waitFor();
+      await quickButton.focus();
+      await page.keyboard.press("Control+k");
+      await search.waitFor();
+      assert.equal(await search.evaluate((element) => element === document.activeElement), true);
+      await search.press("Tab");
+      await page.keyboard.press("Control+k");
+      assert.equal(await search.evaluate((element) => element === document.activeElement), true);
+      await search.press("Escape");
+      assert.equal(await quickButton.evaluate((element) => element === document.activeElement), true);
+
+      await quickButton.click();
+      await search.fill("旧版测试小说-卷01");
+      assert.equal(await dialog.getByRole("option").count(), 1);
+      await search.press("Enter");
+      const title = page.locator(".reader__title");
+      await title.filter({ hasText: "第01卷序章" }).waitFor();
+      await page.frameLocator(".reader iframe").getByText("旧分卷正文。").click();
+      await page.keyboard.press("Control+k");
+      await search.fill("旧版测试小说");
+      assert.equal(await dialog.getByRole("option").count(), 3);
+      const options = dialog.getByRole("option");
+      await search.press("ArrowDown");
+      assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
+      await search.press("ArrowUp");
+      assert.equal(await options.nth(0).getAttribute("aria-selected"), "true");
+      await search.fill("第02卷序章");
+      await search.press("Enter");
+      await title.filter({ hasText: "第02卷序章" }).waitFor();
+      assert.equal(await page.getByRole("dialog", { name: /分卷/ }).count(), 0);
+    }, { mode });
+  });
+
+  test(`${mode} pins a volume stack across shelf layouts, filters and reloads`, { timeout: 35_000 }, async () => {
+    await withPage(async (page) => {
+      await page.goto(origin + fixture);
+      await page.evaluate(async () => {
+        await window.regressions.prepareLegacyVolumes();
+        localStorage.setItem("moyue.sort.v1", "added");
+        localStorage.setItem("moyue.categories.v1", JSON.stringify({
+          categories: [{ id: "other", name: "单本分类" }],
+          assignments: { "ordinary-03": ["other"] },
+        }));
+      });
+      await page.goto(origin);
+      const stackPin = page.getByRole("button", { name: "置顶《旧版测试小说》", exact: true });
+      await stackPin.waitFor();
+      const gridTitles = page.locator(".full-shelf__grid h3");
+      assert.deepEqual(await gridTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章", "旧版测试小说"]);
+      await stackPin.press("Space");
+      assert.equal(await stackPin.getAttribute("aria-pressed"), "true");
+      assert.deepEqual(await gridTitles.allTextContents(), ["旧版测试小说", "旧版测试小说 卷03 · 第03卷序章"]);
+      assert.equal(await page.getByRole("dialog", { name: /分卷/ }).count(), 0);
+
+      await page.reload();
+      await stackPin.waitFor();
+      assert.equal(await stackPin.getAttribute("aria-pressed"), "true");
+      await page.getByRole("button", { name: "切换为列表模式" }).click();
+      const rowTitles = page.locator(".shelf-list h3");
+      assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说", "旧版测试小说 卷03 · 第03卷序章"]);
+      await page.getByRole("button", { name: "分类", exact: true }).click();
+      await page.getByRole("button", { name: /单本分类/ }).click();
+      assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章"]);
+      await page.getByRole("button", { name: "全部", exact: true }).click();
+      const filter = page.getByRole("textbox", { name: "搜索书架" });
+      await filter.fill("第03卷序章");
+      assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章"]);
+      await filter.clear();
+      await stackPin.click();
+      assert.equal(await stackPin.getAttribute("aria-pressed"), "false");
+      assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章", "旧版测试小说"]);
+    }, { mode });
+  });
+}
 
 test("legacy TXT anchors still select the same words and preserve source lines in the body", { timeout: 25_000 }, async () => {
   const result = await core("txtAnchor");

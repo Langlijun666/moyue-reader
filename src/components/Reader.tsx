@@ -59,6 +59,7 @@ interface ReaderProps {
   onToggleSidebar: () => void;
   onOpenMusic: () => void;
   onToggleTheme: () => void;
+  onQuickOpenShortcut: (event: KeyboardEvent) => boolean;
 }
 
 interface RawNavItem {
@@ -105,6 +106,7 @@ export function Reader({
   onToggleSidebar,
   onOpenMusic,
   onToggleTheme,
+  onQuickOpenShortcut,
 }: ReaderProps) {
   const viewerRef = useRef<HTMLDivElement>(null);
   const bookRef = useRef<any>(null);
@@ -1236,6 +1238,7 @@ export function Reader({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.currentTarget !== window && onQuickOpenShortcut(event)) return;
       const target = event.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
 
@@ -1281,7 +1284,7 @@ export function Reader({
         void turnPage("next");
       }
     },
-    [ready, tocOpen, settingsOpen, ttsOpen, toolsOpen, selection, settings.readingMode, turnPage],
+    [onQuickOpenShortcut, ready, tocOpen, settingsOpen, ttsOpen, toolsOpen, selection, settings.readingMode, turnPage],
   );
 
   useEffect(() => {
