@@ -7,10 +7,7 @@ import {
   type Wenku8Book,
   type Wenku8FeedResult,
 } from "../lib/wenku8Store";
-import {
-  downloadEpub, ensureDownloadActive, readDownloadedBook,
-  type DownloadedBook, type EpubDownload, type StoreImportProps,
-} from "../lib/storeDownloads";
+import type { StoreEntry } from "../lib/storeCatalog";
 
 const SKELETON_COUNT = 10;
 
@@ -20,7 +17,7 @@ function errorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function Wenku8Store({ onImport, onOpenBook }: StoreImportProps) {
+export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void }) {
   const [feed, setFeed] = useState<string>(WENKU8_FEEDS[0].id);
   const [page, setPage] = useState(1);
   const [books, setBooks] = useState<Wenku8Book[]>([]);
@@ -31,15 +28,7 @@ export function Wenku8Store({ onImport, onOpenBook }: StoreImportProps) {
   const [appliedTerm, setAppliedTerm] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Wenku8Book | null>(null);
-  const [downloading, setDownloading] = useState<string | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [feedbackBook, setFeedbackBook] = useState<string | null>(null);
   const requestRef = useRef(0);
-  const activeDownload = useRef<AbortController | null>(null);
-  const [retry, setRetry] = useState<{ bookId: string; download: EpubDownload } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
 
   const applyResult = useCallback((result: Wenku8FeedResult) => {
@@ -102,89 +91,11 @@ export function Wenku8Store({ onImport, onOpenBook }: StoreImportProps) {
     void loadFeed(WENKU8_FEEDS[0].id, 1);
   }, [loadFeed]);
 
-  useEffect(() => {
-    if (!detail) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDetail(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detail]);
-
   const changePage = (target: number) => {
     if (loading || target < 1 || target === page || (target > page && !hasNext)) return;
     void loadFeed(feed, target);
     gridRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
-
-  const startDownload = async (book: Wenku8Book, openAfter: boolean, reuse = false) => {
-    if (activeDownload.current) return;
-    const controller = new AbortController();
-    activeDownload.current = controller;
-    setDownloading(book.id);
-    setFeedbackBook(book.id);
-    setProgress(null);
-    setDetailError(null);
-    setNotice(null);
-    let download: EpubDownload | undefined;
-    let retained = false;
-    let added = 0;
-    let skipped = 0;
-    let first: string | undefined;
-    const failed: DownloadedBook[] = [];
-    let reason = "";
-    try {
-      if (retry) {
-        if (reuse && retry.bookId === book.id) download = retry.download;
-        else await retry.download.finish();
-        setRetry(null);
-      }
-      download ??= await downloadEpub(book.epubUrl, book.title, true, controller.signal, (done, total) => {
-        setProgress(total > 0 ? done / total : null);
-      });
-      for (const source of download.sources) {
-        ensureDownloadActive(controller.signal);
-        try {
-          const file = await readDownloadedBook(source, controller.signal);
-          const result = await onImport(file, undefined, source.identity, controller.signal);
-          if (result.status === "failed") throw new Error(result.message);
-          if (result.status === "skipped") skipped += result.count;
-          else added += result.count;
-          first ??= result.bookId;
-        } catch (error) {
-          ensureDownloadActive(controller.signal);
-          failed.push(source);
-          reason ||= errorMessage(error, "文件未能入库");
-        }
-      }
-      ensureDownloadActive(controller.signal);
-      setNotice(`入库 ${added} 卷` + (skipped ? `，已在书架 ${skipped} 卷` : ""));
-      if (failed.length) {
-        retained = true;
-        setRetry({ bookId: book.id, download: { ...download, sources: failed } });
-        setDetailError(`${failed.length} 个文件未能入库。${reason}`);
-      } else if (openAfter && first) onOpenBook(first);
-    } catch (downloadError) {
-      if (controller.signal.aborted) {
-        setNotice(`已取消。入库 ${added} 卷，已在书架 ${skipped} 卷`);
-      } else {
-        setDetailError(errorMessage(
-          downloadError,
-          "EPUB 下载失败。这个服务偶尔需要先生成文件，可以稍后重试。",
-        ));
-      }
-    } finally {
-      if (!retained) await download?.finish();
-      activeDownload.current = null;
-      setDownloading(null);
-      setProgress(null);
-    }
-  };
-
-  const progressLabel =
-    progress === null
-      ? "正在连接 EPUB 服务…"
-      : `${Math.round(progress * 100)}%`;
 
   return (
     <div className="book-store wenku8-store">
@@ -323,11 +234,11 @@ export function Wenku8Store({ onImport, onOpenBook }: StoreImportProps) {
             role="button"
             tabIndex={0}
             aria-label={`${book.title}${book.author ? `，${book.author}` : ""}`}
-            onClick={() => setDetail(book)}
+            onClick={() => onSelect({ ...book, source: "wenku8" })}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                setDetail(book);
+                onSelect({ ...book, source: "wenku8" });
               }
             }}
           >
@@ -376,85 +287,6 @@ export function Wenku8Store({ onImport, onOpenBook }: StoreImportProps) {
         </div>
       ) : null}
 
-      {detail ? (
-        <div
-          className="store-sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${detail.title} 详情`}
-          onClick={() => setDetail(null)}
-        >
-          <div className="store-sheet__panel" onClick={(event) => event.stopPropagation()}>
-            <button
-              type="button"
-              className="icon-button store-sheet__close"
-              aria-label="关闭详情"
-              onClick={() => setDetail(null)}
-            >
-              <Icon name="x" size={18} />
-            </button>
-
-            <div className="store-sheet__cover">
-              {detail.coverUrl ? <img src={detail.coverUrl} alt="" referrerPolicy="no-referrer" /> : <span>{detail.title}</span>}
-            </div>
-
-            <div className="store-sheet__body">
-              <span className="eyebrow">
-                轻小说文库
-                {detail.updated ? ` · 更新 ${detail.updated}` : ""}
-              </span>
-              <h2>{detail.title}</h2>
-              <p className="store-sheet__author">{detail.author || "作者未知"} 著</p>
-
-              {feedbackBook === detail.id && detailError ? <p className="store-sheet__error">{detailError}</p> : null}
-              {detail.summary ? (
-                <p className="store-sheet__intro">{detail.summary}</p>
-              ) : null}
-
-              <div className="store-sheet__actions">
-                <button
-                  type="button"
-                  className="button button--primary"
-                  disabled={downloading !== null}
-                  onClick={() => void startDownload(detail, true)}
-                >
-                  <Icon name="download" size={16} />
-                  {downloading === detail.id ? "正在准备 EPUB…" : "下载 EPUB 并阅读"}
-                </button>
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  disabled={downloading !== null}
-                  onClick={() => void startDownload(detail, false)}
-                >
-                  只放进书架
-                </button>
-              </div>
-
-              {downloading === detail.id ? (
-                <p className="store-sheet__notice">
-                  {progressLabel}{" "}
-                  <button type="button" className="text-button" onClick={() => activeDownload.current?.abort()}>
-                    取消下载
-                  </button>
-                </p>
-              ) : null}
-              {retry?.bookId === detail.id && !downloading ? (
-                <div className="store-sheet__actions">
-                  <button type="button" className="button button--ghost" onClick={() => void startDownload(detail, false, true)}>
-                    重试未入库文件
-                  </button>
-                  <button type="button" className="text-button" onClick={() => {
-                    setRetry(null);
-                    void retry.download.finish();
-                  }}>放弃重试</button>
-                </div>
-              ) : null}
-              {feedbackBook === detail.id && notice ? <p className="store-sheet__notice">{notice}</p> : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }

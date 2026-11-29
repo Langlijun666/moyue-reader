@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
-import { importResultLabel, type StoreImportProps } from "../lib/storeDownloads";
+import type { StoreEntry } from "../lib/storeCatalog";
 import {
   STORE_CATEGORIES,
-  downloadStoreBook,
-  loadBookDetail,
   loadCategory,
-  openStorePage,
   searchStore,
   type StoreBook,
 } from "../lib/onlineStore";
@@ -19,7 +16,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 const SKELETON_COUNT = 10;
 
-export function BookStore({ onImport, onOpenBook }: StoreImportProps) {
+export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }) {
   const [category, setCategory] = useState<string>(STORE_CATEGORIES[0].id);
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
@@ -30,13 +27,7 @@ export function BookStore({ onImport, onOpenBook }: StoreImportProps) {
   const [appliedTerm, setAppliedTerm] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [detail, setDetail] = useState<StoreBook | null>(null);
-  const [detailBusy, setDetailBusy] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState<{ id: string; label: string } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const requestRef = useRef(0);
-  const downloadActive = useRef(false);
   const gridRef = useRef<HTMLDivElement>(null);
   // Escape restores the input and blurs it; the blur must not commit the value
   // that was typed before the restore.
@@ -94,68 +85,6 @@ export function BookStore({ onImport, onOpenBook }: StoreImportProps) {
   useEffect(() => {
     void loadShelf(STORE_CATEGORIES[0].id, 1);
   }, [loadShelf]);
-
-  useEffect(() => {
-    if (!detail) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDetail(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detail]);
-
-  const openDetail = async (book: StoreBook) => {
-    setDetail(book);
-    setDetailError(null);
-    setNotice(null);
-    setDetailBusy(true);
-    try {
-      const full = await loadBookDetail(book);
-      setDetail((current) => (current && current.id === full.id ? full : current));
-    } catch (loadError) {
-      setDetailError(errorMessage(loadError, "简介加载失败，仍然可以尝试下载"));
-    } finally {
-      setDetailBusy(false);
-    }
-  };
-
-  const startDownload = async (book: StoreBook, openAfter: boolean) => {
-    if (downloadActive.current) return;
-    downloadActive.current = true;
-    setDetailError(null);
-    setNotice(null);
-    setDownloading({ id: book.id, label: "正在准备下载…" });
-    try {
-      const file = await downloadStoreBook(book, (done, total) => {
-        setDownloading({
-          id: book.id,
-          label: total > 1 ? `正在下载 ${done}/${total} 段…` : "正在下载…",
-        });
-      });
-      // Search results carry no cover, and the detail request may still be in
-      // flight when the user clicks download right away.
-      let cover = book.cover;
-      if (!cover) {
-        try {
-          cover = (await loadBookDetail(book)).cover;
-        } catch {
-          cover = undefined;
-        }
-      }
-      setDownloading({ id: book.id, label: "正在放进书架…" });
-      const result = await onImport(file, cover);
-      if (result.status === "failed") setDetailError(result.message);
-      else {
-        setNotice(`《${book.title}》${importResultLabel(result)}`);
-        if (openAfter) onOpenBook(result.bookId);
-      }
-    } catch (downloadError) {
-      setDetailError(errorMessage(downloadError, "下载失败，请稍后再试"));
-    } finally {
-      downloadActive.current = false;
-      setDownloading(null);
-    }
-  };
 
   const changePage = (targetPage: number) => {
     if (loading || targetPage < 1 || targetPage > totalPages || targetPage === page) return;
@@ -332,11 +261,11 @@ export function BookStore({ onImport, onOpenBook }: StoreImportProps) {
             role="button"
             tabIndex={0}
             aria-label={`${book.title}${book.author ? `，${book.author}` : ""}`}
-            onClick={() => void openDetail(book)}
+            onClick={() => onSelect({ ...book, source: "online" })}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                void openDetail(book);
+                onSelect({ ...book, source: "online" });
               }
             }}
           >
@@ -452,83 +381,6 @@ export function BookStore({ onImport, onOpenBook }: StoreImportProps) {
         </div>
       ) : null}
 
-      {detail ? (
-        <div
-          className="store-sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${detail.title} 详情`}
-          onClick={() => setDetail(null)}
-        >
-          <div className="store-sheet__panel" onClick={(event) => event.stopPropagation()}>
-            <button
-              type="button"
-              className="icon-button store-sheet__close"
-              aria-label="关闭详情"
-              onClick={() => setDetail(null)}
-            >
-              <Icon name="x" size={18} />
-            </button>
-
-            <div className="store-sheet__cover">
-              {detail.cover ? (
-                <img src={detail.cover} alt="" />
-              ) : (
-                <span>{detail.title}</span>
-              )}
-            </div>
-
-            <div className="store-sheet__body">
-              <span className="eyebrow">
-                {detail.category || "线上书城"}
-                {detail.status ? ` · ${detail.status}` : ""}
-              </span>
-              <h2>{detail.title}</h2>
-              <p className="store-sheet__author">{detail.author} 著</p>
-              <p className="store-sheet__meta">
-                {detail.chapterCount
-                  ? `目录 ${detail.chapterCount >= 1000 ? "1000+" : detail.chapterCount} 章`
-                  : detailBusy
-                    ? "目录读取中…"
-                    : "目录未知"}
-                {detail.latest ? ` · 最新 ${detail.latest}` : ""}
-              </p>
-
-              {detailError ? <p className="store-sheet__error">{detailError}</p> : null}
-              {detail.intro ? <p className="store-sheet__intro">{detail.intro}</p> : null}
-
-              <div className="store-sheet__actions">
-                <button
-                  type="button"
-                  className="button button--primary"
-                  disabled={downloading !== null}
-                  onClick={() => void startDownload(detail, true)}
-                >
-                  <Icon name="download" size={16} />
-                  {downloading?.id === detail.id ? downloading.label : "下载并阅读"}
-                </button>
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  disabled={downloading !== null}
-                  onClick={() => void startDownload(detail, false)}
-                >
-                  只放进书架
-                </button>
-                <button
-                  type="button"
-                  className="button button--ghost desktop-only"
-                  onClick={() => void openStorePage(detail.url)}
-                >
-                  在原站打开
-                </button>
-              </div>
-
-              {notice ? <p className="store-sheet__notice">{notice}</p> : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }

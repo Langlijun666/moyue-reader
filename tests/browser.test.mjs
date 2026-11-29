@@ -383,3 +383,115 @@ test("Online keeps download jobs isolated and retries only volumes that failed t
     return route.fulfill({ contentType: "application/epub+zip", body: sample });
   } });
 });
+
+test("Online shows background downloads on the shelf and saves wishlist and linked volume state", { timeout: 50_000 }, async () => {
+  let allowSecond = false;
+  const reads = [];
+  await withPage(async (page) => {
+    await page.addInitScript(mockStore);
+    await page.goto(origin);
+    await page.evaluate(() => { window.storeJobs.stableVolumes = true; });
+
+    const button = (name) => page.getByRole("button", { name, exact: typeof name === "string" });
+    const tab = (name) => page.getByRole("tab", { name, exact: true });
+    const details = page.getByRole("dialog", { name: "Wenku Fixture 详情" });
+    const panel = page.getByRole("dialog", { name: "下载任务" });
+    await button("书城").click();
+    await tab("轻小说文库").click();
+    await button(/Wenku Fixture/).click();
+    await details.getByRole("button", { name: "加入想读" }).click();
+    await details.getByRole("button", { name: "取消想读" }).waitFor();
+    await details.getByRole("button", { name: "只放进书架" }).click();
+    await page.waitForFunction(() => window.storeJobs.starts.length === 1);
+    await button("关闭详情").click();
+    await button("返回书架").click();
+    await button("下载任务").click();
+    await panel.getByRole("heading", { name: "Wenku Fixture" }).waitFor();
+    await page.evaluate(() => window.storeJobs.emit(window.storeJobs.starts[0], 35));
+    await panel.getByText("35%", { exact: true }).waitFor();
+    await page.evaluate(() => window.storeJobs.complete(window.storeJobs.starts[0]));
+    await panel.getByText(/1 个文件未能入库/).waitFor();
+    const retry = panel.getByRole("button", { name: "重试未入库文件" });
+    await retry.waitFor();
+
+    await page.keyboard.press("Escape");
+    await button("书城").click();
+    await tab("想读").click();
+    await page.getByRole("button", { name: /Wenku Fixture.+已入库 1\/2 卷/ }).click();
+    await details.getByRole("button", { name: "阅读已入库的卷" }).waitFor();
+    assert.equal(await details.getByText("已在书架", { exact: true }).count(), 0);
+    await button("关闭详情").click();
+    await button("下载任务").click();
+    allowSecond = true;
+    await retry.click();
+    await panel.getByText("入库 1 卷", { exact: true }).waitFor();
+    assert.deepEqual(reads, ["a.epub", "b.epub", "b.epub"]);
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 1);
+
+    await page.evaluate(() => {
+      localStorage.setItem("moyue.progress.v1", JSON.stringify({
+        "fixture-book-2": { cfi: "epubcfi(/6/2!/4/2/1:0)", percent: 0.3, chapter: "第 2 卷", updatedAt: 42 },
+      }));
+    });
+    await page.reload();
+    await button("书城").click();
+    await tab("想读").click();
+    await page.getByRole("button", { name: /Wenku Fixture.+已在书架/ }).click();
+    await details.getByText("已在书架", { exact: true }).waitFor();
+    assert.equal(await details.getByRole("button", { name: "下载 EPUB 并阅读" }).count(), 0);
+    await details.getByRole("button", { name: "打开阅读" }).click();
+    await page.waitForFunction(() => {
+      const progress = JSON.parse(localStorage.getItem("moyue.progress.v1") ?? "{}");
+      return progress["fixture-book-2"]?.updatedAt > 42 && !progress["fixture-book-1"];
+    });
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 0);
+  }, { mode: "online", files: (route, pathname) => {
+    const name = pathname.split("/").at(-1);
+    reads.push(name);
+    return name === "b.epub" && !allowSecond
+      ? route.fulfill({ status: 404 })
+      : route.fulfill({ contentType: "application/epub+zip", body: sample });
+  } });
+});
+
+test("Online searches sources independently and keeps same-title listings separate", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(mockStore);
+    await page.goto(origin);
+    await page.evaluate(() => { window.storeJobs.offlineSearch = true; });
+    const tab = (name) => page.getByRole("tab", { name, exact: true });
+    await page.getByRole("button", { name: "书城", exact: true }).click();
+    await tab("跨书源搜索").click();
+    const search = page.getByRole("textbox", { name: "搜索所有书源" });
+    await search.fill("Wenku Fixture");
+    await search.press("Enter");
+    const online = page.getByRole("region", { name: "线上书城" });
+    const wenku = page.getByRole("region", { name: "轻小说文库" });
+    const gutenberg = page.getByRole("region", { name: "公版书" });
+    await online.getByText("此来源暂时无法搜索。").waitFor();
+    await online.getByText("此来源需要完整书名。").waitFor();
+    await wenku.getByRole("button", { name: /Wenku Fixture/ }).waitFor();
+    await gutenberg.getByRole("button", { name: /Gutenberg Fixture/ }).waitFor();
+    await page.evaluate(() => { window.storeJobs.offlineSearch = false; });
+    await online.getByRole("button", { name: "重试此来源" }).click();
+    assert.deepEqual(await page.evaluate(() => window.storeJobs.searches.sort()), ["gutenberg", "online", "online", "wenku8"]);
+    const firstSource = online.getByRole("button", { name: /Wenku Fixture.+同名作品/ });
+    await firstSource.click();
+    const details = page.getByRole("dialog", { name: "Wenku Fixture 详情" });
+    await details.getByRole("button", { name: "加入想读" }).click();
+    await details.getByRole("button", { name: "只放进书架" }).click();
+    await details.getByText("已在书架", { exact: true }).waitFor();
+    await details.getByRole("button", { name: "关闭详情" }).click();
+    await wenku.getByRole("button", { name: /Wenku Fixture/ }).click();
+    await details.getByRole("button", { name: "加入想读" }).click();
+    assert.equal(await details.getByText("已在书架", { exact: true }).count(), 0);
+    await details.getByRole("button", { name: "关闭详情" }).click();
+    await tab("想读").click();
+    await page.locator(".store-catalog:visible").getByRole("button", { name: /Wenku Fixture.+线上书城.+已在书架/ }).waitFor();
+    await page.locator(".store-catalog:visible").getByRole("button", { name: /Wenku Fixture.+轻小说文库/ }).click();
+    await details.getByRole("button", { name: "取消想读" }).click();
+    await details.getByRole("button", { name: "关闭详情" }).click();
+    assert.equal(await page.locator(".store-catalog:visible .store-entry-list__row").count(), 1);
+    assert.equal(await page.evaluate(() => window.storeJobs.txtSegments.length), 1);
+  }, { mode: "online" });
+});

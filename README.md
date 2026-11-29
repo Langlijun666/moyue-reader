@@ -11,13 +11,19 @@
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
 | Local | 导入并阅读自己的电子书 | [Local 0.34.11](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.11) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.11_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.11](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.11) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.11_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.12](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.12) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.12_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
 
-### Windows 0.34.11 更新
+### Online 0.34.12 更新
+
+- 书城详情显示已入库的书和卷数，可以直接打开并续读。没准备读的书可以先加入「想读」。
+- 左侧「下载」集中显示进度、取消和重试。轻小说可单独重试本次未入库的卷。
+- 「跨书源搜索」同时查询线上书城、公版书和轻小说文库，分组显示结果。
+
+### Windows 0.34.11 共同更新
 
 - 书架顶部的「继续阅读」显示上次阅读的章节和进度，点击直接回到对应卷的阅读位置。
 - 在书架或阅读页按 `Ctrl+K`，按书名、作者或分卷找书，按回车直接打开。
@@ -58,7 +64,7 @@ Android 版源码和发布已拆到独立仓库：[moyue-android](https://github
 - **本地书库**：使用 IndexedDB 保存书籍文件，重启后仍然可读；支持 EPUB / TXT / PDF / MOBI / AZW3，支持从资源管理器直接拖入
 - **书库管理**：批量导入、文件夹监视、重复提示、系列分组、批量分类与换封面。通过书库管理移入回收站的书可在 30 天内恢复
 - **EPUB 分卷**：大型 EPUB 通过正文和资源校验后自动分卷。同一原文件的卷在书架上叠放为一张卡片，点击可选卷，书库管理中仍可分别管理各卷
-- **在线书城（Online 版）**：可浏览、搜索并下载第三方书目，包含线上书城、Project Gutenberg 公版书和轻小说文库
+- **在线书城（Online 版）**：可浏览、搜索并下载第三方书目，包含线上书城、Project Gutenberg 公版书和轻小说文库。支持跨书源搜索、想读收藏、已入库直读和统一下载任务
 - **自动更新**：支持后台检查与下载、跳过版本、选择更新源。自动模式可在国内镜像和 GitHub 之间切换，安装前验证更新签名
 - **下载镜像**：Windows 安装包同时发布到 GitHub Releases 和阿里云 OSS
 - **错误报告**：本地记录崩溃和异常，错误页面可重新加载、导出诊断；设置中可反馈问题或功能建议

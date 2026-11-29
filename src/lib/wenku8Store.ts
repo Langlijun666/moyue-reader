@@ -59,7 +59,7 @@ function parseEntries(xml: string): Wenku8Book[] {
       const author = authorNode ? childText(authorNode, "name") : "";
       const rawId = childText(entry, "id");
       return {
-        id: rawId.replace(/^urn:wenku8articleid:/, ""),
+        id: rawId.replace(/^urn:wenku8articleid:/, "") || downloadUrl,
         title,
         author,
         summary: childText(entry, "summary"),

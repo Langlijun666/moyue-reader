@@ -7,6 +7,7 @@ interface AppRailProps {
   theme: ThemeName;
   onLibrary: () => void;
   onStore: () => void;
+  onStoreDownloads: () => void;
   onStats: () => void;
   onSettings: () => void;
   onManager: () => void;
@@ -20,6 +21,7 @@ export function AppRail({
   theme,
   onLibrary,
   onStore,
+  onStoreDownloads,
   onStats,
   onSettings,
   onManager,
@@ -42,14 +44,16 @@ export function AppRail({
           <span>书架</span>
         </button>
         {online ? (
-          <button
-            className={storeActive ? "is-active" : ""}
-            onClick={onStore}
-            title="书城"
-          >
-            <Icon name="folder" size={19} />
-            <span>书城</span>
-          </button>
+          <>
+            <button className={storeActive ? "is-active" : ""} onClick={onStore} title="书城">
+              <Icon name="folder" size={19} />
+              <span>书城</span>
+            </button>
+            <button type="button" onClick={onStoreDownloads} title="下载任务" aria-label="下载任务">
+              <Icon name="download" size={19} />
+              <span>下载</span>
+            </button>
+          </>
         ) : null}
       </nav>
 

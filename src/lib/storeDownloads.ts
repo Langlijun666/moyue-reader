@@ -1,10 +1,15 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ImportResult, VolumeIdentity } from "../types";
+import type { ImportResult, StoreBookLink, VolumeIdentity } from "../types";
 
 export interface StoreImportProps {
-  onImport: (file: File, coverUrl?: string, volume?: VolumeIdentity, signal?: AbortSignal) => Promise<ImportResult>;
-  onOpenBook: (id: string) => void;
+  onImport: (
+    file: File,
+    coverUrl: string | undefined,
+    volume: VolumeIdentity | undefined,
+    signal: AbortSignal,
+    link: StoreBookLink,
+  ) => Promise<ImportResult>;
 }
 
 export interface DownloadedBook {

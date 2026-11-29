@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BookMeta, BookRecord, ImportResult, Progress, ReaderSettings, VolumeIdentity } from "./types";
+import type { BookMeta, BookRecord, ImportResult, Progress, ReaderSettings, StoreBookLink, VolumeIdentity } from "./types";
 import { ensureDownloadActive } from "./lib/storeDownloads";
+import { linkStoreBook } from "./lib/storeCatalog";
 import {
   deleteBook,
   getBackground,
@@ -105,6 +106,7 @@ export default function App() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [libraryManagerOpen, setLibraryManagerOpen] = useState(false);
   const [onlineLibraryOpen, setOnlineLibraryOpen] = useState(false);
+  const [storeDownloadsOpen, setStoreDownloadsOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [volumePicker, setVolumePicker] = useState<{ title: string; books: BookMeta[] } | null>(null);
   const [deletedBooks, setDeletedBooks] = useState<BookMeta[]>([]);
@@ -128,6 +130,7 @@ export default function App() {
   const [sponsorOpen, setSponsorOpen] = useState(false);
   const quickOpenBlocked =
     (onlineLibraryOpen && !active) ||
+    storeDownloadsOpen ||
     Boolean(volumePicker) ||
     libraryManagerOpen ||
     categoryManagerOpen ||
@@ -503,6 +506,7 @@ export default function App() {
         silent?: boolean;
         coverUrl?: string;
         volume?: VolumeIdentity;
+        storeLink?: StoreBookLink;
       } = {},
     ): Promise<ImportResult> => {
       const openAfter = options.open ?? true;
@@ -519,6 +523,16 @@ export default function App() {
       }
 
       setBusy(true);
+      const rememberLink = async (book: BookRecord, link?: StoreBookLink) => {
+        const linked = linkStoreBook(book, link);
+        if (linked === book) return;
+        await putBook(linked);
+        const update = (books: BookMeta[]) => books.map((item) =>
+          item.id === book.id ? { ...item, storeLinks: linked.storeLinks } : item,
+        );
+        libraryRef.current = update(libraryRef.current);
+        setLibrary(update);
+      };
       let usedOriginal = false;
       try {
         if (!options.volume && /\.epub$/i.test(file.name) && file.size > EPUB_SPLIT_BYTES) {
@@ -530,15 +544,22 @@ export default function App() {
               const now = Date.now();
               let firstExisting: string | undefined;
               for (const volume of volumes) {
+                const storeLink = options.storeLink && {
+                  ...options.storeLink,
+                  group: volume.identity.groupId,
+                  part: volume.identity.volumeIndex,
+                  total: volumes.length,
+                };
                 const info = await inspectEpub(volume.data, volume.name, volume.identity.sourceKey);
                 const existing = await findDerivedBook(
                   libraryRef.current, volume.identity.sourceKey, info, volume.data, volume.identity,
                 );
                 if (existing?.sourceKey && !existing.deletedAt) {
+                  await rememberLink(existing, storeLink);
                   firstExisting ??= existing.id;
                   continue;
                 }
-                records.push({
+                records.push(linkStoreBook({
                   ...info,
                   ...existing,
                   ...volume.identity,
@@ -549,7 +570,7 @@ export default function App() {
                   lastOpenedAt: now,
                   data: volume.data,
                   deletedAt: undefined,
-                });
+                }, storeLink));
               }
               if (!records.length && firstExisting) {
                 return { status: "skipped", count: volumes.length, bookId: firstExisting };
@@ -573,8 +594,15 @@ export default function App() {
         const sourceKey = options.volume?.sourceKey ?? (mobiData ? `mobi-${await sha256Hex(mobiData)}` : undefined);
         const known = sourceKey && libraryRef.current.find((book) => book.sourceKey === sourceKey);
         if (known) {
-          if (openAfter && !options.skipExisting) setActive(await getBook(known.id) ?? null);
-          return { status: "skipped", count: 1, bookId: known.id };
+          if ((!openAfter || options.skipExisting) && linkStoreBook(known, options.storeLink) === known) {
+            return { status: "skipped", count: 1, bookId: known.id };
+          }
+          const record = await getBook(known.id);
+          if (record && !record.deletedAt) {
+            await rememberLink(record, options.storeLink);
+            if (openAfter && !options.skipExisting) setActive(record);
+            return { status: "skipped", count: 1, bookId: known.id };
+          }
         }
         const sourceFile = mobiData ? await mobiToEpubFile(mobiData, file.name) : file;
         const data = await sourceFile.arrayBuffer();
@@ -589,22 +617,24 @@ export default function App() {
           ? await findDerivedBook(libraryRef.current, sourceKey, info, data, options.volume)
           : await getBook(info.id);
         if (existing && !existing.deletedAt && options.skipExisting && !sourceKey) {
+          await rememberLink(existing, options.storeLink);
           return { status: "skipped", count: 1, bookId: existing.id };
         }
         const now = Date.now();
-        const record: BookRecord = {
+        const record: BookRecord = linkStoreBook({
           ...info,
           ...(sourceKey ? existing : undefined),
           ...options.volume,
           id: existing?.id ?? sourceKey ?? info.id,
           sourceKey,
+          storeLinks: existing?.storeLinks,
           fileName: sourceFile.name,
           size: sourceFile.size,
           addedAt: existing?.addedAt ?? now,
           lastOpenedAt: now,
           data,
           deletedAt: undefined,
-        };
+        }, options.storeLink);
         if (!record.cover && options.coverUrl) {
           try {
             const remote = await invoke<{ mimeType: string; dataBase64: string }>(
@@ -1310,6 +1340,7 @@ export default function App() {
           theme={settings.theme}
           onLibrary={() => setOnlineLibraryOpen(false)}
           onStore={() => setOnlineLibraryOpen(true)}
+          onStoreDownloads={() => setStoreDownloadsOpen(true)}
           onStats={() => setStatsOpen(true)}
           onSettings={() => setAppSettingsOpen(true)}
           onManager={() => setLibraryManagerOpen(true)}
@@ -1322,16 +1353,25 @@ export default function App() {
         {IS_ONLINE_EDITION ? (
           <OnlineLibrary
             open={onlineLibraryOpen && !active}
+            downloadsOpen={storeDownloadsOpen}
+            books={library}
             onClose={() => setOnlineLibraryOpen(false)}
-            onImport={(file, coverUrl, volume, signal) => {
+            onCloseDownloads={() => setStoreDownloadsOpen(false)}
+            onImport={(file, coverUrl, volume, signal, storeLink) => {
               const task = storeImportQueue.current.then(() => {
-                if (signal) ensureDownloadActive(signal);
-                return importFile(file, { open: false, coverUrl, volume, skipExisting: true, silent: true });
+                ensureDownloadActive(signal);
+                return importFile(file, { open: false, coverUrl, volume, storeLink, skipExisting: true, silent: true });
               });
               storeImportQueue.current = task.then(() => undefined, () => undefined);
               return task;
             }}
-            onOpenBook={(id) => void openBookDirect({ id }, true)}
+            onOpenBooks={(ids) => {
+              const books = libraryRef.current.filter((book) => ids.includes(book.id))
+                .sort((a, b) => (progressMap[b.id]?.updatedAt ?? 0) - (progressMap[a.id]?.updatedAt ?? 0) ||
+                  (a.volumeIndex ?? 0) - (b.volumeIndex ?? 0));
+              const first = books[0];
+              if (first) void openBookDirect(first, true);
+            }}
           />
         ) : null}
         {active ? (

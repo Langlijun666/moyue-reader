@@ -35,6 +35,16 @@ export interface VolumeIdentity {
   volumeIndex: number;
 }
 
+export type StoreSource = "online" | "gutenberg" | "wenku8";
+
+export interface StoreBookLink {
+  source: StoreSource;
+  id: string;
+  part: number;
+  total: number;
+  group?: string;
+}
+
 export interface ReaderSettings {
   theme: ThemeName;
   fontSize: number;
@@ -72,6 +82,7 @@ export interface BookMeta {
   addedAt: number;
   lastOpenedAt: number;
   sourceKey?: string;
+  storeLinks?: StoreBookLink[];
   groupId?: string;
   groupTitle?: string;
   volumeIndex?: number;

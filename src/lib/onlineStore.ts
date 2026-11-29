@@ -314,8 +314,11 @@ function buildFileName(book: StoreBook): string {
 export async function downloadStoreBook(
   book: StoreBook,
   onProgress: (done: number, total: number) => void,
+  signal?: AbortSignal,
 ): Promise<File> {
+  signal?.throwIfAborted();
   const segments = await loadSegments(book.id);
+  signal?.throwIfAborted();
   if (segments.length === 0) {
     throw new Error("这本书暂时没有提供 TXT 下载");
   }
@@ -330,6 +333,7 @@ export async function downloadStoreBook(
       url: segments[index].url,
       remainingBytes,
     });
+    signal?.throwIfAborted();
     const bytes = base64ToBytes(encoded);
     received += bytes.byteLength;
     if (received > BOOK_MAX_BYTES) throw new Error("整本书超过导入上限");

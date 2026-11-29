@@ -6115,11 +6115,169 @@ input:focus-visible,
 
 .store-source {
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
   padding: 3px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 9px;
+}
+
+.online-store__head > .icon-button {
+  flex: 0 0 auto;
+}
+
+.store-catalog {
+  width: min(100%, 900px);
+  margin: 0 auto;
+  padding: 28px clamp(14px, 5vw, 48px);
+}
+
+.store-catalog h2 {
+  margin: 0 0 18px;
+  font-family: var(--serif-font);
+}
+
+.store-catalog .online-store__search {
+  margin-bottom: 18px;
+}
+
+.store-search-group {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.store-search-group h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.store-search-group p,
+.store-search-group__error,
+.store-catalog__empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.store-search-group__error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.store-entry-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.store-entry-list__row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  padding: 8px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.store-entry-list__row:hover,
+.store-entry-list__row:focus-visible {
+  border-color: var(--accent);
+}
+
+.store-entry-list__row img,
+.store-entry-list__cover {
+  display: grid;
+  width: 32px;
+  height: 44px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--accent);
+  background: var(--surface-2);
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.store-entry-list__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.store-entry-list__text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.store-entry-list__text small,
+.store-download-panel__job small {
+  color: var(--muted);
+}
+
+.store-entry-list__status {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.store-download-panel {
+  display: flex;
+  width: min(530px, calc(100vw - 32px));
+  max-height: 74dvh;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.store-download-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.store-download-panel h2,
+.store-download-panel h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.store-download-panel__list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px;
+}
+
+.store-download-panel__job {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.store-download-panel__job:last-child {
+  border-bottom: 0;
+}
+
+.store-download-panel__empty {
+  color: var(--muted);
+}
+
+.store-job-status__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.store-gutenberg-job {
+  padding: 4px clamp(14px, 6vw, 80px);
 }
 
 .store-source button {
