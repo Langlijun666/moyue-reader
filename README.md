@@ -10,17 +10,18 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.10](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.10) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.10_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.10](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.10) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.10_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.11](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.11) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.11_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.11](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.11) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.11_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
 
-### Windows 0.34.10 更新
+### Windows 0.34.11 更新
 
-- 修复旧版自动分卷升级后散开的情况。书架会核对 EPUB 的生成标记、卷号和入库批次，重新叠放可识别的旧卷，并沿用原有阅读进度、书签和笔记。
-- EPUB 仍在加载时返回书架，会停止排队中的渲染任务。
+- 书架顶部的「继续阅读」显示上次阅读的章节和进度，点击直接回到对应卷的阅读位置。
+- 在书架或阅读页按 `Ctrl+K`，按书名、作者或分卷找书，按回车直接打开。
+- 网格和列表均可置顶单本书或整套分卷，置顶随书库备份保存。
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -62,8 +63,10 @@ Android 版源码和发布已拆到独立仓库：[moyue-android](https://github
 - **下载镜像**：Windows 安装包同时发布到 GitHub Releases 和阿里云 OSS
 - **错误报告**：本地记录崩溃和异常，错误页面可重新加载、导出诊断；设置中可反馈问题或功能建议
 - **内置更新日志**：软件内查看当前版本和历史更新内容，更新后首次启动自动显示
-- **书库备份**：手动备份 / 每天自动备份，保留最近 8 份；支持从 ZIP 恢复书籍、封面、进度、分类、书签、划线笔记、阅读统计、主题、字体和背景
-- **自动续读**：记录阅读位置，重新打开回到上次那一页
+- **书库备份**：手动备份 / 每天自动备份，保留最近 8 份；支持从 ZIP 恢复书籍、封面、进度、分类、置顶状态、书签、划线笔记、阅读统计、主题、字体和背景
+- **继续阅读**：从书架回到最近读过的章节。分卷书会打开上次读的那一卷
+- **快速打开**：从书架或阅读页按 `Ctrl+K` 搜索并打开本地书籍
+- **置顶常读**：单本书和整套分卷都可以置顶，分类和搜索照常筛选
 - **全文搜索**：搜索整本书的内容，显示章节和上下文，点击结果跳到具体位置
 - **书签**：给当前位置添加书签，在阅读助手中快速跳转或删除
 - **目录定位**：打开目录自动停在正在读的章节，也可以点「当前章节」一键跳回
@@ -283,7 +286,7 @@ Online 版可从左侧导航打开「书城」，并在顶部切换三个来源�
 
 在「软件设置 → 书库备份」中：
 
-- **立即备份**：生成一个包含书籍文件、封面、进度、分类、书签、划线笔记、阅读统计、主题、字体和背景的 ZIP
+- **立即备份**：生成一个包含书籍文件、封面、进度、分类、置顶状态、书签、划线笔记、阅读统计、主题、字体和背景的 ZIP
 - **自动备份**：桌面版启动且书架有书时会尝试备份。距离上次成功备份超过 24 小时才会再执行。手动、自动和恢复前备份按时间一起保留最近 8 份
 - **恢复备份**：选择 `.zip` 备份文件恢复
   - 恢复前会备份当前书库，包括回收站里的书籍
@@ -341,6 +344,7 @@ Online 版可从左侧导航打开「书城」，并在顶部切换三个来源�
 | `←` / `PageUp` | 上一页 |
 | `→` / `PageDown` / `Space` | 下一页 |
 | 鼠标滚轮向下 / 向上 | 左右翻页模式：下一页 / 上一页；滚动模式：向下 / 向上滚动 |
+| `Ctrl+K` | 快速搜索并打开本地书籍 |
 | `Ctrl+F` | 打开全文搜索 |
 | `Ctrl+O` | 导入 EPUB / TXT / PDF / MOBI / AZW3 |
 | `Esc` | 关闭目录 / 设置 / 分类弹窗 |
