@@ -11,22 +11,18 @@
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
 | Local | 导入并阅读自己的电子书 | [Local 0.34.9](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.9) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.9_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.9](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.9) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.9_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.10](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.10) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.10_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
 
-### Windows 0.34.9 更新
+### Windows Online 0.34.10 更新
 
-- **PDF 阅读**　快速翻页或缩放时，旧页面的渲染结果不会覆盖当前位置。关闭 PDF 后释放加载任务。
-- **离线自然语音**　修复换章、重启朗读或变速后复用旧音频的问题。语音合成在后台执行。
-- **触屏 Windows**　小屏触控电脑继续使用 Windows 功能，包括应用内更新。
-- **发布验证**　Local 和 Online 安装包发布前须通过两版构建和回归测试，覆盖书库恢复、阅读位置和下载任务等关键流程。
+- 修复旧版自动分卷升级后散开的情况。书架会核对 EPUB 的生成标记、卷号和入库批次，重新叠放可识别的旧卷，并沿用原有阅读进度、书签和笔记。
+- EPUB 仍在加载时返回书架，会停止排队中的渲染任务。
 
 完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
-
-主分支已修复旧版自动分卷升级后散开的情况。书架会核对旧 EPUB 的生成标记、卷号和入库批次，重新叠放可识别的旧卷，并沿用每卷原有的阅读进度、书签和笔记。此修复会随下一版 Windows 安装包提供。
 
 ![安装程序](docs/installer.png)
 
