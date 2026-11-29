@@ -28,7 +28,7 @@ impl Store {
         }
         match url.host_str()? {
             "www.sudugu.cc" | "sudugu.cc" => Some(Self::Sudugu),
-            "www.gutenberg.org" | "gutenberg.org" => Some(Self::Gutenberg),
+            "www.gutenberg.org" | "gutenberg.org" | "gutenberg.pglaf.org" | "gutendex.com" => Some(Self::Gutenberg),
             "opds.wol.moe" => Some(Self::Wenku8),
             _ => None,
         }
@@ -47,6 +47,11 @@ impl Store {
             return false;
         }
         let path = url.path();
+        match url.host_str() {
+            Some("gutendex.com") => return matches!(resource, Resource::Page) && path == "/books/",
+            Some("gutenberg.pglaf.org") => return matches!(resource, Resource::Epub) && gutenberg_mirror_epub(path),
+            _ => {}
+        }
         match (self, resource) {
             (Self::Sudugu, Resource::Page) => true,
             (Self::Sudugu, Resource::Segment) => path == "/modules/article/packdown.php",
@@ -60,6 +65,15 @@ impl Store {
             _ => false,
         }
     }
+}
+
+fn gutenberg_mirror_epub(path: &str) -> bool {
+    let Some((id, file)) = path.strip_prefix("/cache/epub/").and_then(|path| path.split_once('/')) else {
+        return false;
+    };
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) &&
+        [".epub", "-images.epub", "-images-3.epub"].iter()
+            .any(|suffix| file == format!("pg{id}{suffix}"))
 }
 
 pub async fn get(raw: &str, resource: Resource, timeout: u64) -> Result<(Store, Response), String> {
@@ -140,6 +154,12 @@ mod tests {
             store.allows(&Url::parse(address).unwrap(), resource)
         };
         assert!(allows(Store::Gutenberg, "https://www.gutenberg.org/ebooks/11.epub3.images", Resource::Epub));
+        assert!(allows(Store::Gutenberg, "https://gutendex.com/books/?search=Alice", Resource::Page));
+        assert!(allows(Store::Gutenberg, "https://gutenberg.pglaf.org/cache/epub/11/pg11-images-3.epub", Resource::Epub));
+        assert!(!allows(Store::Gutenberg, "https://gutendex.com/admin/", Resource::Page));
+        assert!(!allows(Store::Gutenberg, "https://gutendex.com/books/", Resource::Epub));
+        assert!(!allows(Store::Gutenberg, "https://gutenberg.pglaf.org/cache/epub/11/pg12-images-3.epub", Resource::Epub));
+        assert!(!allows(Store::Gutenberg, "https://gutenberg.pglaf.org/cache/epub/11/pg11-images-3.epub", Resource::Page));
         assert!(allows(Store::Wenku8, "https://opds.wol.moe/zh_CN/epub/book.epub", Resource::Epub));
         assert!(allows(Store::Sudugu, "https://www.sudugu.cc/modules/article/packdown.php", Resource::Segment));
         assert!(!allows(Store::Gutenberg, "https://opds.wol.moe/zh_CN/epub/book.epub", Resource::Epub));

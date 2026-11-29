@@ -8,10 +8,14 @@ export function mockStore() {
   const starts = [], cancelled = [], finished = [];
   const searches = [];
   const txtSegments = [];
+  const epubUrls = [];
   window.storeJobs = {
-    starts, cancelled, finished, searches, txtSegments,
+    starts, cancelled, finished, searches, txtSegments, epubUrls,
     offlineSearch: false,
     stableVolumes: false,
+    gutenbergMaintenance: false,
+    gutendexUnavailable: false,
+    gutenbergEpubUnavailable: false,
     emit(jobId, downloaded) {
       for (const { event, handler } of listeners.values()) {
         if (event === "store-download-progress") callbacks.get(handler)?.({ payload: { jobId, downloaded, total: 100 } });
@@ -33,6 +37,22 @@ export function mockStore() {
           return id;
         }
         case "fetch_store_page":
+          if (args.url.includes("gutendex.com/books/")) {
+            if (window.storeJobs.gutendexUnavailable) throw "书城请求失败：HTTP 503";
+            return JSON.stringify({ results: [{
+              id: 11,
+              title: "Alice's Adventures in Wonderland",
+              authors: [{ name: "Carroll, Lewis" }],
+              copyright: false,
+              formats: {
+                "application/epub+zip": "https://www.gutenberg.org/ebooks/11.epub3.images",
+                "image/jpeg": "https://www.gutenberg.org/cache/epub/11/pg11.cover.medium.jpg",
+              },
+            }] });
+          }
+          if (args.url.includes("gutenberg.org/") && window.storeJobs.gutenbergMaintenance) {
+            throw "书城请求失败：HTTP 503";
+          }
           if (args.url.includes("sudugu.cc/42/txt.html")) {
             return '<a href="/packdown.php?id=42&amp;start=1&amp;end=1">TXT</a>';
           }
@@ -57,6 +77,11 @@ export function mockStore() {
           txtSegments.push(args.url);
           return "Rml4dHVyZSBzdG9yeSB0ZXh0";
         case "download_store_epub":
+          epubUrls.push(args.url);
+          if (args.url.includes("gutenberg.org/") &&
+              (window.storeJobs.gutenbergMaintenance || window.storeJobs.gutenbergEpubUnavailable)) {
+            throw "书城请求失败：HTTP 503";
+          }
           starts.push(args.jobId);
           return new Promise((resolve, reject) => pending.set(args.jobId, { resolve, reject }));
         case "cancel_store_download":

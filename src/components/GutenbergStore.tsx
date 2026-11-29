@@ -58,7 +58,12 @@ export function GutenbergStore({ onSelect, onRead, readLabel }: GutenbergStorePr
         </form>
         <p>来源：Project Gutenberg · 公版书免费阅读，请保留来源信息。</p>
       </div>
-      {error ? <p className="online-store__error">{error}</p> : null}
+      {error ? (
+        <div className="store-error" role="status">
+          <p>{error}</p>
+          <button type="button" className="text-button" onClick={() => void search(query)}>重试加载</button>
+        </div>
+      ) : null}
       <div className="online-store__grid">
         {books.map((book) => {
           const entry = { ...book, source: "gutenberg" } as const;

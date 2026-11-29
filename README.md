@@ -11,11 +11,16 @@
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
 | Local | 导入并阅读自己的电子书 | [Local 0.34.11](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.11) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.11_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.12](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.12) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.12_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.13](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.13) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.13_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
+
+### Online 0.34.13 更新
+
+- 古登堡主站维护时，公版书城和跨书源搜索会尝试备用目录，EPUB 下载会尝试镜像。
+- 公版目录暂时不可用时，可点击「重试加载」。
 
 ### Online 0.34.12 更新
 

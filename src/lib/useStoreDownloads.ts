@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { StoreSource } from "../types";
+import { gutenbergDownloadUrls, type GutenbergBook } from "./gutenbergStore";
 import { downloadStoreBook, loadBookDetail } from "./onlineStore";
 import { storeKey, type StoreEntry } from "./storeCatalog";
 import {
   downloadEpub, ensureDownloadActive, importResultLabel, readDownloadedBook,
-  type DownloadedBook, type StoreImportProps,
+  type DownloadedBook, type EpubDownload, type StoreImportProps,
 } from "./storeDownloads";
 
 export interface StoreDownloadJob {
@@ -24,6 +25,22 @@ interface PendingVolumes {
 function message(error: unknown, fallback: string): string {
   if (error instanceof Error) return error.message || fallback;
   return typeof error === "string" && error.trim() ? error : fallback;
+}
+
+async function downloadGutenberg(
+  book: GutenbergBook, signal: AbortSignal, onProgress: (done: number, total: number) => void,
+): Promise<EpubDownload> {
+  let failure: unknown;
+  for (const url of gutenbergDownloadUrls(book)) {
+    // Keep the usual cancel and temporary file cleanup behavior for each attempt.
+    try {
+      return await downloadEpub(url, book.title, false, signal, onProgress);
+    } catch (error) {
+      ensureDownloadActive(signal);
+      failure = error;
+    }
+  }
+  throw failure;
 }
 
 export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
@@ -90,9 +107,11 @@ export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
       }
 
       if (!checkpoint) {
-        const url = source === "wenku8" ? entry.epubUrl : entry.epub;
-        const task = await downloadEpub(url, entry.title, source === "wenku8", signal, (done, total) =>
-          progress(total > 0 ? `${Math.round(done / total * 100)}%` : "正在下载 EPUB…"));
+        const onProgress = (done: number, total: number) =>
+          progress(total > 0 ? `${Math.round(done / total * 100)}%` : "正在下载 EPUB…");
+        const task = source === "wenku8"
+          ? await downloadEpub(entry.epubUrl, entry.title, true, signal, onProgress)
+          : await downloadGutenberg(entry, signal, onProgress);
         checkpoint = {
           source, total: task.sources.length, finish: task.finish,
           files: task.sources.map((file, index) => ({ file, part: index + 1 })),

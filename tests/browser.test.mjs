@@ -495,3 +495,46 @@ test("Online searches sources independently and keeps same-title listings separa
     assert.equal(await page.evaluate(() => window.storeJobs.txtSegments.length), 1);
   }, { mode: "online" });
 });
+
+test("Online loads and downloads public-domain books during Project Gutenberg maintenance", { timeout: 40_000 }, async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(mockStore);
+    await page.goto(origin);
+    await page.evaluate(() => {
+      window.storeJobs.gutenbergMaintenance = true;
+      window.storeJobs.gutendexUnavailable = true;
+    });
+    await page.getByRole("button", { name: "书城", exact: true }).click();
+    await page.getByRole("tab", { name: "公版书", exact: true }).click();
+    const retry = page.getByRole("button", { name: "重试加载" });
+    await retry.waitFor();
+    await page.evaluate(() => { window.storeJobs.gutendexUnavailable = false; });
+    await retry.click();
+    await page.getByRole("button", { name: "Alice's Adventures in Wonderland" }).waitFor();
+    await page.getByRole("button", { name: "下载 EPUB →" }).click();
+    await page.waitForFunction(() => window.storeJobs.starts.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.storeJobs.epubUrls), [
+      "https://gutenberg.pglaf.org/cache/epub/11/pg11-images-3.epub",
+    ]);
+    await page.evaluate(() => window.storeJobs.complete(window.storeJobs.starts[0]));
+    await page.locator(".reader__title").waitFor();
+  }, { mode: "online", files: (route) => route.fulfill({ contentType: "application/epub+zip", body: sample }) });
+});
+
+test("Online tries a public-domain mirror when the original download fails", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(mockStore);
+    await page.goto(origin);
+    await page.evaluate(() => { window.storeJobs.gutenbergEpubUnavailable = true; });
+    await page.getByRole("button", { name: "书城", exact: true }).click();
+    await page.getByRole("tab", { name: "公版书", exact: true }).click();
+    await page.getByRole("button", { name: "下载 EPUB →" }).click();
+    await page.waitForFunction(() => window.storeJobs.starts.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.storeJobs.epubUrls), [
+      "https://www.gutenberg.org/ebooks/1.epub3.images",
+      "https://gutenberg.pglaf.org/cache/epub/1/pg1-images-3.epub",
+    ]);
+    await page.evaluate(() => window.storeJobs.complete(window.storeJobs.starts[0]));
+    await page.locator(".reader__title").waitFor();
+  }, { mode: "online", files: (route) => route.fulfill({ contentType: "application/epub+zip", body: sample }) });
+});
