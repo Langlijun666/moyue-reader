@@ -1,6 +1,6 @@
 const OSS_BASE = "https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com";
 const GITHUB_REPO = "Langlijun666/moyue-reader";
-const FALLBACK_VERSIONS = { local: "0.34.16", online: "0.34.16" };
+const FALLBACK_VERSIONS = { local: "0.34.17", online: "0.34.17" };
 
 const editions = {
   local: {

@@ -2101,37 +2101,6 @@ input:focus-visible,
   animation-timing-function: var(--motion-panel-ease);
 }
 
-@media (min-width: 821px) {
-  .reader .reader__stage--settings-preview {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(280px, 34%, 350px);
-    grid-template-rows: minmax(0, 1fr);
-    gap: 18px;
-    padding: 14px 16px;
-  }
-
-  .reader__stage--settings-preview > .reader__viewport {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
-  .reader__stage--settings-preview .reader-panel-motion > .reader-settings {
-    position: relative;
-    inset: auto;
-    grid-column: 2;
-    grid-row: 1;
-    min-height: 0;
-    width: 100%;
-    border-radius: 12px;
-    box-shadow: none;
-    animation-name: motion-fade-in;
-  }
-
-  .reader .reader__stage--settings-preview .reader-panel-motion[data-closing="true"] > .reader-settings {
-    animation-name: motion-fade-out;
-  }
-}
-
 .drawer__header {
   display: flex;
   align-items: flex-start;

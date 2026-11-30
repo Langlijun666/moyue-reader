@@ -1954,7 +1954,7 @@ export function Reader({
       ) : null}
 
       <div
-        className={`reader__stage page-effect-${settings.pageEffect} ${settingsPanel.mounted && !IS_ANDROID ? "reader__stage--settings-preview" : ""} ${flip ? `is-turning is-turning--${flip}` : ""}`}
+        className={`reader__stage page-effect-${settings.pageEffect} ${flip ? `is-turning is-turning--${flip}` : ""}`}
         style={{ "--page-turn-duration": `${PAGE_EFFECT_MS[settings.pageEffect]}ms` } as CSSProperties}
       >
         <div ref={viewerRef} className="reader__viewport" />

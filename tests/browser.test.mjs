@@ -441,7 +441,7 @@ test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layo
   }, { context: { viewport: { width: 1250, height: 620 } } });
 });
 
-test("Desktop readers share navigation and EPUB typography changes are visible beside the settings", { timeout: 45_000 }, async () => {
+test("Desktop readers share navigation and floating EPUB settings keep the reading view in place", { timeout: 45_000 }, async () => {
   await withPage(async (page) => {
     await page.goto(origin);
     const importInput = page.locator('input[type=file][multiple]');
@@ -464,18 +464,36 @@ test("Desktop readers share navigation and EPUB typography changes are visible b
     assert.equal(await action("更换封面").count(), 0);
 
     const viewport = page.locator(".reader__viewport");
+    const currentChapter = "一间朝南的书房";
+    const position = () => page.evaluate((name) => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))
+      .find(({ chapter }) => chapter === name)?.cfi, currentChapter);
+    await page.waitForFunction((name) => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))
+      .some(({ chapter, cfi }) => chapter === name && cfi.startsWith("epubcfi(")), currentChapter);
+    const currentFrame = await page.waitForFunction((name) => [...document.querySelectorAll(".reader__viewport iframe")].find((frame) =>
+      frame.contentDocument?.querySelector("h1")?.textContent?.includes(name),
+    )?.contentDocument, currentChapter);
+    const anchor = await position();
     const full = await viewport.boundingBox();
-    await action("阅读设置").click();
     const settings = page.getByRole("dialog", { name: "阅读设置" });
+    await action("阅读设置").click();
     const box = await settings.boundingBox();
-    const preview = await viewport.boundingBox();
-    assert.ok(preview.width < full.width && preview.x + preview.width <= box.x);
+    assert.ok(full.x < box.x && box.x < full.x + full.width);
+    assert.equal(await settings.evaluate((panel) => getComputedStyle(panel).position), "absolute");
     assert.equal(await page.locator(".drawer-backdrop").count(), 0);
-    await page.waitForFunction(() => {
-      const view = document.querySelector(".reader__viewport");
-      const container = view.querySelector(".epub-container");
-      return container && container.clientWidth <= view.clientWidth + 1;
-    });
+    const assertStableReadingView = async () => {
+      assert.deepEqual(await viewport.boundingBox(), full);
+      assert.equal(await viewport.evaluate((view, doc) => [...view.querySelectorAll("iframe")]
+        .some((frame) => frame.contentDocument === doc), currentFrame), true);
+      assert.equal(await position(), anchor);
+    };
+    await settings.evaluate((panel) => Promise.allSettled(panel.getAnimations().map((animation) => animation.finished)));
+    await assertStableReadingView();
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+    await assertStableReadingView();
+    await currentFrame.dispose();
+
+    await action("阅读设置").click();
     const font = settings.getByRole("slider", { name: "字号" });
     const line = settings.getByRole("slider", { name: "行距" });
     await font.press("ArrowRight");
@@ -491,7 +509,7 @@ test("Desktop readers share navigation and EPUB typography changes are visible b
     await line.press("Escape");
     await settings.waitFor({ state: "hidden" });
     await chapter.filter({ hasText: "一间朝南的书房" }).waitFor({ state: "attached" });
-    await page.waitForFunction((width) => document.querySelector(".reader__viewport").getBoundingClientRect().width === width, full.width);
+    assert.deepEqual(await viewport.boundingBox(), full);
 
     await action("阅读设置").click();
     await settings.getByRole("button", { name: /左右翻页/ }).click();
