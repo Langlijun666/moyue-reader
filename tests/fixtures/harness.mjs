@@ -228,7 +228,7 @@ function twoPagePdf() {
   return new TextEncoder().encode(pdf).buffer;
 }
 
-async function mountDelayedPdf() {
+async function mountDelayedPdf(holdDrawing = false) {
   const data = twoPagePdf();
   const sample = openPdf(data);
   const taskPrototype = Object.getPrototypeOf(sample);
@@ -243,9 +243,29 @@ async function mountDelayedPdf() {
   let releaseFirst;
   let deliveredFirst = false;
   documentPrototype.getPage = async function (page) {
-    if (page === 1) await new Promise((resolve) => { releaseFirst = resolve; });
+    if (!holdDrawing && page === 1) await new Promise((resolve) => { releaseFirst = resolve; });
     const result = await getPage.call(this, page);
     if (page === 1) deliveredFirst = true;
+    if (holdDrawing && page === 2) {
+      const render = result.render.bind(result);
+      result.render = (options) => {
+        let cancelled = false;
+        let task;
+        const gate = new Promise((resolve) => { releaseFirst = resolve; });
+        return {
+          promise: gate.then(() => {
+            if (cancelled) return;
+            task = render(options);
+            return task.promise;
+          }),
+          cancel() {
+            cancelled = true;
+            task?.cancel();
+            releaseFirst();
+          },
+        };
+      };
+    }
     return result;
   };
   const progress = [];

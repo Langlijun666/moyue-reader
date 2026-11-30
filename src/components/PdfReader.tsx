@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { usePanelPresence } from "../lib/motion";
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { BookMeta, Progress } from "../types";
@@ -95,10 +96,18 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState(0);
   const [searchResults, setSearchResults] = useState<PdfSearchResult[]>([]);
-  const [highlights, setHighlights] = useState<Record<number, HighlightBox[]>>({});
+  const [painted, setPainted] = useState<{ doc: PDFDocumentProxy; boxes: HighlightBox[][] } | null>(null);
+  const [rendering, setRendering] = useState(false);
   const [highlightQuery, setHighlightQuery] = useState("");
   const searchRunRef = useRef(0);
   const searchCacheRef = useRef<Map<string, PdfSearchResult[]>>(new Map());
+  const tocPanel = usePanelPresence(tocOpen);
+  const searchPanel = usePanelPresence(searchOpen);
+  const shown = painted?.doc === doc ? painted : null;
+
+  useLayoutEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+  }, [searchOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,7 +116,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
     setToc([]);
     setSearching(false);
     setSearchResults([]);
-    setHighlights({});
+    setPainted(null);
     setError(null);
     const task = openPdf(data);
     void task.promise
@@ -147,25 +156,24 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
   useLayoutEffect(() => {
     if (!doc || loading) return;
     setError(null);
+    setRendering(true);
     let active = true;
     let pending: { cancel: () => void } | undefined;
     const canvases = [firstCanvas.current, secondCanvas.current];
     const visible = spread ? [page, page + 1].filter((value) => value <= pageCount) : [page];
     const renderPages = async () => {
       try {
-        for (let index = 0; index < visible.length; index += 1) {
-          const canvas = canvases[index];
-          if (!canvas) continue;
-          const rendered = await doc.getPage(visible[index]);
+        const frames: { canvas: HTMLCanvasElement; width: number; height: number; boxes: HighlightBox[] }[] = [];
+        for (const pageNumber of visible) {
+          const rendered = await doc.getPage(pageNumber);
           if (!active) return;
           const viewport = rendered.getViewport({ scale });
           const ratio = window.devicePixelRatio || 1;
+          const canvas = document.createElement("canvas");
           canvas.width = Math.floor(viewport.width * ratio);
           canvas.height = Math.floor(viewport.height * ratio);
-          canvas.style.width = `${viewport.width}px`;
-          canvas.style.height = `${viewport.height}px`;
           const context = canvas.getContext("2d");
-          if (!context) continue;
+          if (!context) throw new Error("PDF canvas unavailable");
           context.setTransform(ratio, 0, 0, ratio, 0, 0);
           const task = rendered.render({ canvasContext: context, canvas, viewport });
           pending = task;
@@ -193,8 +201,21 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
               });
             }
           }
-          setHighlights((current) => ({ ...current, [visible[index]]: boxes }));
+          frames.push({ canvas, width: viewport.width, height: viewport.height, boxes });
         }
+        // Commit the page and its highlights together after every visible page has finished drawing.
+        for (const [index, frame] of frames.entries()) {
+          const target = canvases[index];
+          const context = target?.getContext("2d");
+          if (!target || !context) return;
+          target.width = frame.canvas.width;
+          target.height = frame.canvas.height;
+          target.style.width = `${frame.width}px`;
+          target.style.height = `${frame.height}px`;
+          context.drawImage(frame.canvas, 0, 0);
+        }
+        if (frames.length < 2 && canvases[1]) canvases[1].width = canvases[1].height = 0;
+        setPainted({ doc, boxes: frames.map((frame) => frame.boxes) });
         const lastPage = Math.min(pageCount, page + (spread ? 1 : 0));
         onProgress({
           cfi: `pdf:${page}`,
@@ -206,6 +227,8 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
         if (active && (renderError as { name?: string })?.name !== "RenderingCancelledException") {
           setError("这一页渲染失败");
         }
+      } finally {
+        if (active) setRendering(false);
       }
     };
     void renderPages();
@@ -368,8 +391,8 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
         </div>
       </header>
 
-      {searchOpen ? (
-        <aside className="pdf-reader__toc pdf-reader__search" aria-label="PDF 全文搜索">
+      {searchPanel.mounted ? (
+        <aside className="pdf-reader__toc pdf-reader__search" aria-label="PDF 全文搜索" data-closing={searchPanel.closing} inert={searchPanel.closing}>
           <div className="pdf-reader__toc-head">
             <strong>全文搜索</strong>
             <button className="icon-button" onClick={() => setSearchOpen(false)} aria-label="关闭搜索">
@@ -378,7 +401,6 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
           </div>
           <div className="pdf-reader__search-row">
             <input
-              autoFocus
               ref={searchInput}
               value={searchQuery}
               aria-label="搜索 PDF 内容"
@@ -424,8 +446,8 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
         </aside>
       ) : null}
 
-      {tocOpen ? (
-        <aside className="pdf-reader__toc">
+      {tocPanel.mounted ? (
+        <aside className="pdf-reader__toc" data-closing={tocPanel.closing} inert={tocPanel.closing}>
           <div className="pdf-reader__toc-head">
             <strong>目录</strong>
             <button className="icon-button" onClick={() => setTocOpen(false)} aria-label="关闭目录">
@@ -448,29 +470,16 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
         </aside>
       ) : null}
 
-      <div className={`pdf-reader__viewport ${spread ? "pdf-reader__viewport--spread" : ""}`}>
-        {loading ? <div className="pdf-reader__hint">正在打开 PDF…</div> : null}
+      <div className={`pdf-reader__viewport ${(shown?.boxes.length ?? 0) > 1 ? "pdf-reader__viewport--spread" : ""}`}>
+        {!error && (loading || rendering) ? (
+          <div className="pdf-reader__hint pdf-reader__hint--pending" role="status">{loading ? "正在打开 PDF…" : "正在绘制页面…"}</div>
+        ) : null}
         {error ? <div className="pdf-reader__hint pdf-reader__hint--error">{error}</div> : null}
-        <div className="pdf-reader__pages">
-          <div className="pdf-reader__page">
-            <canvas ref={firstCanvas} className="pdf-reader__canvas" />
-            {(highlights[page] ?? []).map((box, index) => (
-              <span
-                key={index}
-                className="pdf-reader__highlight"
-                style={{
-                  left: box.left,
-                  top: box.top,
-                  width: box.width,
-                  height: box.height,
-                }}
-              />
-            ))}
-          </div>
-          {spread ? (
-            <div className="pdf-reader__page">
-              <canvas ref={secondCanvas} className="pdf-reader__canvas" />
-              {(highlights[page + 1] ?? []).map((box, index) => (
+        <div className="pdf-reader__pages" aria-busy={loading || rendering}>
+          {(spread || shown?.boxes[1] ? [firstCanvas, secondCanvas] : [firstCanvas]).map((canvas, pageIndex) => (
+            <div className="pdf-reader__page" hidden={!shown?.boxes[pageIndex]} key={pageIndex}>
+              <canvas ref={canvas} className="pdf-reader__canvas" />
+              {shown?.boxes[pageIndex]?.map((box, index) => (
                 <span
                   key={index}
                   className="pdf-reader__highlight"
@@ -483,7 +492,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
                 />
               ))}
             </div>
-          ) : null}
+          ))}
         </div>
       </div>
 

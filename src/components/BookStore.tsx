@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
+import { prefersReducedMotion } from "../lib/motion";
 import type { StoreEntry } from "../lib/storeCatalog";
 import {
   STORE_CATEGORIES,
@@ -28,6 +29,7 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const loadedKey = useRef<string | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   // Escape restores the input and blurs it; the blur must not commit the value
   // that was typed before the restore.
@@ -40,20 +42,25 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
   const loadShelf = useCallback(async (categoryId: string, targetPage: number) => {
     const request = requestRef.current + 1;
     requestRef.current = request;
+    const key = `category:${categoryId}:${targetPage}`;
     setMode("shelf");
+    setPage(targetPage);
     setLoading(true);
     setError(null);
-    setBooks([]);
+    if (loadedKey.current !== key) {
+      loadedKey.current = null;
+      setBooks([]);
+    }
     try {
       const shelf = await loadCategory(categoryId, targetPage);
       if (requestRef.current !== request) return;
+      loadedKey.current = `category:${categoryId}:${shelf.page}`;
       setBooks(shelf.books);
       setPage(shelf.page);
       setTotalPages(shelf.totalPages);
     } catch (loadError) {
       if (requestRef.current !== request) return;
       setError(errorMessage(loadError, "书城加载失败，请检查网络后重试"));
-      setBooks([]);
     } finally {
       if (requestRef.current === request) setLoading(false);
     }
@@ -64,19 +71,23 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
     if (!keyword) return;
     const request = requestRef.current + 1;
     requestRef.current = request;
+    const key = `search:${keyword}`;
     setMode("search");
     setAppliedTerm(keyword);
     setLoading(true);
     setError(null);
-    setBooks([]);
+    if (loadedKey.current !== key) {
+      loadedKey.current = null;
+      setBooks([]);
+    }
     try {
       const results = await searchStore(keyword);
       if (requestRef.current !== request) return;
+      loadedKey.current = key;
       setBooks(results);
     } catch (searchError) {
       if (requestRef.current !== request) return;
       setError(errorMessage(searchError, "搜索失败，请稍后再试"));
-      setBooks([]);
     } finally {
       if (requestRef.current === request) setLoading(false);
     }
@@ -84,12 +95,13 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
 
   useEffect(() => {
     void loadShelf(STORE_CATEGORIES[0].id, 1);
+    return () => { requestRef.current += 1; };
   }, [loadShelf]);
 
   const changePage = (targetPage: number) => {
     if (loading || targetPage < 1 || targetPage > totalPages || targetPage === page) return;
     void loadShelf(category, targetPage);
-    gridRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    gridRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? "instant" : "smooth", block: "start" });
   };
 
   const resolvePageInput = (): number | null => {
@@ -170,13 +182,17 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
       <div className="store-bar">
         <div className="store-bar__title">
           <h3>{title}</h3>
-          <span>
+          <span role="status">
             {loading
-              ? "正在加载…"
+              ? books.length ? "正在刷新…" : "正在加载…"
               : mode === "search"
                 ? `找到 ${books.length} 本`
                 : `第 ${page} / ${totalPages} 页`}
           </span>
+          <button type="button" className="icon-button" aria-label="刷新线上书城" title="刷新当前列表"
+            disabled={loading} onClick={() => mode === "search" ? void runSearch(appliedTerm) : void loadShelf(category, page)}>
+            <Icon name="refresh" size={15} />
+          </button>
         </div>
         {mode === "shelf" ? (
           <div className="store-pager">
@@ -231,7 +247,7 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
         </div>
       ) : null}
 
-      <div className="online-store__grid" ref={gridRef}>
+      <div className="online-store__grid" ref={gridRef} aria-busy={loading}>
         {loading && books.length === 0
           ? Array.from({ length: SKELETON_COUNT }, (_, index) => (
               <div

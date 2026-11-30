@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode, type TouchEvent } from "react";
 import { IS_ANDROID } from "../lib/platform";
+import { usePanelPresence } from "../lib/motion";
 
 interface ModalProps {
   open: boolean;
@@ -52,6 +53,7 @@ export function Modal({
   const sheetRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
   const dragRef = useRef({ active: false, startY: 0, dy: 0 });
+  const { mounted, closing } = usePanelPresence(open);
 
   useLayoutEffect(() => {
     closeRef.current = onClose;
@@ -107,7 +109,7 @@ export function Modal({
     };
   }, [open]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const finishDrag = (close: boolean) => {
     const sheet = sheetRef.current;
@@ -153,6 +155,9 @@ export function Modal({
   return (
     <div
       className={`modal-layer ${layerClassName}`}
+      data-closing={closing}
+      data-desktop-motion={!IS_ANDROID}
+      inert={closing}
       onMouseDown={(event) => {
         if (topDialog()?.dialog === sheetRef.current) {
           event.preventDefault();

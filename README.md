@@ -10,12 +10,18 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.14](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.14) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.14_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.14](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.14) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.14_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.15](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.15) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.15_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.15](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.15) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.15_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
+
+### Windows 0.34.15 更新
+
+- Windows 连续翻页等页面就绪后处理下一次输入。纸页扫光更短，「无动画」和系统「减少动态效果」会跳过翻页特效。
+- 阅读目录、排版和软件设置统一开合节奏，合上排版面板时会保留原阅读位置。置顶单本书或分卷时，书卡会短距离移到新位置。
+- PDF 新页绘制完成后才替换旧页。Online 书城、公版书城和轻小说文库刷新当前列表时会保留已有书目，并显示刷新状态。
 
 ### Windows 0.34.14 更新
 

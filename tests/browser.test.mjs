@@ -343,6 +343,55 @@ test("a delayed PDF page cannot overwrite the new page, and loading tasks are de
   });
 });
 
+test("PDF retains the drawn page while the next page is rendering", async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    await page.evaluate(async () => { window.pdf = await window.regressions.mountDelayedPdf(true); });
+    const canvas = page.locator(".pdf-reader__canvas");
+    await page.waitForFunction(() => window.pdf.progress().includes("pdf:1"));
+    const firstPage = await canvas.evaluate((node) => node.toDataURL());
+    await page.getByRole("button", { name: "下一页" }).click();
+    await page.waitForFunction(() => window.pdf.waiting());
+    assert.equal(await canvas.evaluate((node) => node.toDataURL()), firstPage);
+    assert.equal(await page.getByRole("status").textContent(), "正在绘制页面…");
+    await page.evaluate(() => window.pdf.release());
+    await page.waitForFunction(() => window.pdf.progress().includes("pdf:2"));
+    assert.notEqual(await canvas.evaluate((node) => node.toDataURL()), firstPage);
+    await page.evaluate(() => window.pdf.destroy());
+  });
+});
+
+test("rapid desktop page turns remain ordered with motion disabled", { timeout: 35_000 }, async () => {
+  for (const [effect, reducedMotion] of [["none", "no-preference"], ["sweep", "reduce"]]) {
+    await withPage(async (page) => {
+      await page.addInitScript((pageEffect) => localStorage.setItem("moyue.settings.v1", JSON.stringify({
+        readingMode: "paginated", pageEffect, columns: 1,
+      })), effect);
+      await page.goto(origin);
+      const chapters = ["第一章 起步", "第二章 路口", "第三章 溪边", "第四章 归途"];
+      const book = chapters.map((chapter) => `${chapter}\n\n这一章只有一段短文。`).join("\n\n");
+      await page.locator('input[type=file][multiple]').setInputFiles({
+        name: "翻页测试.txt", mimeType: "text/plain", buffer: Buffer.from(book),
+      });
+      const chapter = page.locator(".reader__chapter-label");
+      await chapter.filter({ hasText: chapters[0] }).waitFor();
+      await page.evaluate(() => {
+        window.pageFlipCount = 0;
+        new MutationObserver((records) => {
+          for (const record of records) for (const node of record.addedNodes) {
+            if (node instanceof Element && node.matches(".page-flip")) window.pageFlipCount += 1;
+          }
+        }).observe(document.querySelector(".reader__stage"), { childList: true });
+        for (let press = 0; press < 2; press += 1) window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      });
+      await chapter.filter({ hasText: chapters[2] }).waitFor();
+      await page.locator(".reader__viewport").dispatchEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+      await chapter.filter({ hasText: chapters[3] }).waitFor();
+      assert.equal(await page.evaluate(() => window.pageFlipCount), 0);
+    }, { context: { reducedMotion } });
+  }
+});
+
 test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layout", { timeout: 45_000 }, async () => {
   await withPage(async (page) => {
     await page.goto(origin);
@@ -424,7 +473,7 @@ test("Desktop readers share navigation and EPUB typography changes are visible b
     await line.press("Escape");
     await settings.waitFor({ state: "hidden" });
     await chapter.filter({ hasText: "一间朝南的书房" }).waitFor({ state: "attached" });
-    assert.equal((await viewport.boundingBox()).width, full.width);
+    await page.waitForFunction((width) => document.querySelector(".reader__viewport").getBoundingClientRect().width === width, full.width);
 
     await action("阅读设置").click();
     await settings.getByRole("button", { name: /左右翻页/ }).click();
@@ -703,14 +752,24 @@ test("Online shows a full first row at desktop window sizes and keeps global sea
       const invoke = tauri.invoke;
       tauri.invoke = (command, args) => {
         if (command !== "fetch_store_page" || !args.url.includes("/fenlei/")) return invoke(command, args);
-        return Array.from({ length: 16 }, (_, index) =>
-          `<div class="item"><h3><a href="/${100 + index}/">测试小说 ${index + 1}</a></h3></div>`,
+        const html = (prefix) => Array.from({ length: 16 }, (_, index) =>
+          `<div class="item"><h3><a href="/${100 + index}/">${prefix} ${index + 1}</a></h3></div>`,
         ).join("");
+        if (window.holdCatalog) return new Promise((resolve) => { window.releaseCatalog = () => resolve(html("新书目")); });
+        return html("测试小说");
       };
     });
     await page.getByRole("button", { name: "书城", exact: true }).click();
     const grid = page.locator(".book-store:visible .online-store__grid");
     await grid.getByRole("button", { name: /测试小说 1，/ }).waitFor();
+    await page.evaluate(() => { window.holdCatalog = true; });
+    await page.getByRole("button", { name: "刷新线上书城" }).click();
+    await page.waitForFunction(() => Boolean(window.releaseCatalog));
+    assert.equal(await grid.getByRole("button", { name: /测试小说 1，/ }).count(), 1);
+    assert.equal(await grid.getAttribute("aria-busy"), "true");
+    assert.equal(await grid.locator(".store-card--skeleton").count(), 0);
+    await page.evaluate(() => window.releaseCatalog());
+    await grid.getByRole("button", { name: /新书目 1，/ }).waitFor();
 
     for (const [width, height] of [[900, 620], [980, 620], [981, 620], [1280, 840]]) {
       await page.setViewportSize({ width, height });
