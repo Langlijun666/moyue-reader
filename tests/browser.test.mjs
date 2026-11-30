@@ -361,6 +361,24 @@ test("PDF retains the drawn page while the next page is rendering", async () => 
   });
 });
 
+test("a PDF spread keeps its unfinished second canvas hidden", async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    await page.evaluate(async () => { window.pdf = await window.regressions.mountDelayedPdf(true); });
+    await page.waitForFunction(() => window.pdf.progress().includes("pdf:1"));
+    await page.getByRole("button", { name: "单页", exact: true }).click();
+    await page.waitForFunction(() => window.pdf.waiting());
+    const pages = page.locator(".pdf-reader__page");
+    assert.equal(await pages.count(), 2);
+    assert.equal(await pages.first().isVisible(), true);
+    assert.equal(await pages.last().isVisible(), false);
+    await page.evaluate(() => window.pdf.release());
+    await pages.last().waitFor({ state: "visible" });
+    assert.equal(await pages.last().locator("canvas").evaluate((canvas) => canvas.style.width), "240px");
+    await page.evaluate(() => window.pdf.destroy());
+  });
+});
+
 test("rapid desktop page turns remain ordered with motion disabled", { timeout: 35_000 }, async () => {
   for (const [effect, reducedMotion] of [["none", "no-preference"], ["sweep", "reduce"]]) {
     await withPage(async (page) => {

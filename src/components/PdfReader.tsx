@@ -501,7 +501,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
           <Icon name="left" size={17} />
           <span>上一页</span>
         </button>
-        <label className="pdf-reader__page">
+        <label className="pdf-reader__page-number">
           <input
             type="number"
             min={1}

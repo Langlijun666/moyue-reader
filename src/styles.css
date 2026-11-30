@@ -5719,7 +5719,7 @@ input:focus-visible,
   border-top: 1px solid var(--line);
 }
 
-.pdf-reader__page {
+.pdf-reader__page-number {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -5727,7 +5727,7 @@ input:focus-visible,
   font-size: 9px;
 }
 
-.pdf-reader__page input {
+.pdf-reader__page-number input {
   width: 42px;
   padding: 4px;
   color: var(--ink);
