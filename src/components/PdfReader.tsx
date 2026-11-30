@@ -3,6 +3,7 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { BookMeta, Progress } from "../types";
 import { Icon } from "./Icons";
+import { ReaderNavigation } from "./ReaderNavigation";
 import { formatBytes } from "../lib/format";
 import { openPdf } from "../lib/pdf";
 
@@ -72,6 +73,7 @@ async function resolveOutline(
 export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: PdfReaderProps) {
   const firstCanvas = useRef<HTMLCanvasElement>(null);
   const secondCanvas = useRef<HTMLCanvasElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [loaded, setLoaded] = useState<{ data: ArrayBuffer; doc: PDFDocumentProxy } | null>(null);
   const doc = loaded?.data === data ? loaded.doc : null;
   const [page, setPage] = useState(() => pageFromProgress(initialProgress));
@@ -223,8 +225,24 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setTocOpen(false);
+        if (searchOpen) searchInput.current?.focus();
+        else setSearchOpen(true);
+        return;
+      }
+      if (event.key === "Escape" && (tocOpen || searchOpen)) {
+        event.preventDefault();
+        setTocOpen(false);
+        setSearchOpen(false);
+        return;
+      }
+      if (tocOpen || searchOpen) return;
       const target = event.target as HTMLElement | null;
       if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+      if (event.key === " " && target?.closest?.("button, a")) return;
       const step = spread ? 2 : 1;
       if (event.key === "ArrowLeft" || event.key === "PageUp") {
         event.preventDefault();
@@ -242,7 +260,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pageCount, spread]);
+  }, [pageCount, searchOpen, spread, tocOpen]);
 
   const go = (delta: number) => {
     const step = spread ? 2 : 1;
@@ -312,9 +330,20 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
   return (
     <section className="pdf-reader">
       <header className="pdf-reader__head">
-        <button className="icon-button" onClick={onBack} aria-label="回到书架">
-          <Icon name="left" size={18} />
-        </button>
+        <ReaderNavigation
+          onBack={onBack}
+          tocOpen={tocOpen}
+          tocDisabled={toc.length === 0}
+          onToc={() => {
+            setSearchOpen(false);
+            setTocOpen((value) => !value);
+          }}
+          searchOpen={searchOpen}
+          onSearch={() => {
+            setTocOpen(false);
+            setSearchOpen((value) => !value);
+          }}
+        />
         <div className="pdf-reader__title">
           <strong>{meta.title}</strong>
           <small>
@@ -329,23 +358,6 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
           >
             {spread ? "双页" : "单页"}
           </button>
-          <button
-            className="icon-button"
-            onClick={() => setSearchOpen((value) => !value)}
-            aria-label="搜索 PDF"
-            title="全文搜索"
-          >
-            <Icon name="search" size={17} />
-          </button>
-          <button
-            className="icon-button"
-            onClick={() => setTocOpen((value) => !value)}
-            disabled={toc.length === 0}
-            aria-label="PDF 目录"
-            title={toc.length > 0 ? "目录" : "这个 PDF 没有目录"}
-          >
-            <Icon name="list" size={17} />
-          </button>
           <button className="icon-button" onClick={() => setScale((value) => Math.max(0.6, value - 0.15))} aria-label="缩小">
             −
           </button>
@@ -357,7 +369,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
       </header>
 
       {searchOpen ? (
-        <aside className="pdf-reader__toc pdf-reader__search">
+        <aside className="pdf-reader__toc pdf-reader__search" aria-label="PDF 全文搜索">
           <div className="pdf-reader__toc-head">
             <strong>全文搜索</strong>
             <button className="icon-button" onClick={() => setSearchOpen(false)} aria-label="关闭搜索">
@@ -367,7 +379,9 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
           <div className="pdf-reader__search-row">
             <input
               autoFocus
+              ref={searchInput}
               value={searchQuery}
+              aria-label="搜索 PDF 内容"
               placeholder="输入关键词"
               onChange={(event) => setSearchQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -375,7 +389,9 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
               }}
             />
             <button
+              type="button"
               className="text-button"
+              disabled={!doc || (!searching && !searchQuery.trim())}
               onClick={searching ? cancelSearch : () => void searchPdf()}
             >
               {searching ? "停止" : "搜索"}
@@ -399,7 +415,7 @@ export function PdfReader({ meta, data, initialProgress, onBack, onProgress }: P
               <span>{item.snippet}</span>
             </button>
           ))}
-          {!searching && searchResults.length === 0 && searchQuery ? (
+          {!searching && searchResults.length === 0 && highlightQuery && searchQuery.trim() === highlightQuery ? (
             <p className="pdf-reader__search-empty">没有找到匹配内容</p>
           ) : null}
           {!searching && searchResults.length > 0 ? (

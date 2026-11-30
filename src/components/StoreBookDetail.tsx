@@ -3,6 +3,7 @@ import { loadBookDetail, openStorePage } from "../lib/onlineStore";
 import { storeCover, storeShelfLabel, storeSourceLabel, type StoreEntry, type StoreShelfStatus } from "../lib/storeCatalog";
 import type { StoreDownloadJob } from "../lib/useStoreDownloads";
 import { Icon } from "./Icons";
+import { Modal } from "./Modal";
 import { StoreJobStatus } from "./StoreDownloadPanel";
 
 interface StoreBookDetailProps {
@@ -43,14 +44,7 @@ export function StoreBookDetail({
   const intro = detail.source === "online" ? detail.intro : detail.source === "wenku8" ? detail.summary : undefined;
 
   return (
-    <div className="store-sheet" onClick={onClose}>
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${detail.title} 详情`}
-        className="store-sheet__panel"
-        onClick={(event) => event.stopPropagation()}
-      >
+    <Modal open onClose={onClose} ariaLabel={`${detail.title} 详情`} layerClassName="store-sheet" className="store-sheet__panel">
         <button type="button" className="icon-button store-sheet__close" aria-label="关闭详情" onClick={onClose}><Icon name="x" size={18} /></button>
         <div className="store-sheet__cover">
           {cover ? <img src={cover} alt="" referrerPolicy="no-referrer" /> : <span>{detail.title}</span>}
@@ -91,7 +85,6 @@ export function StoreBookDetail({
           {busy && job?.phase !== "active" && !ready ? <p className="store-sheet__notice">此书源还有其他下载任务。</p> : null}
           {job ? <StoreJobStatus job={job} onCancel={onCancel} onRetry={onRetry} onDismiss={onDismiss} canRetry={!busy} /> : null}
         </div>
-      </section>
-    </div>
+    </Modal>
   );
 }

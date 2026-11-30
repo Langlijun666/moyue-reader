@@ -103,10 +103,9 @@ export function SettingsPanel({
   };
 
   return (
-    <div className="drawer drawer--right" role="dialog" aria-label="阅读设置">
+    <div className="drawer drawer--right reader-settings" role="dialog" aria-label="阅读设置">
       <div className="drawer__header">
         <div>
-          <span className="eyebrow">READING</span>
           <h3>阅读设置</h3>
         </div>
         <button className="icon-button" onClick={onClose} aria-label="关闭设置">
@@ -115,6 +114,54 @@ export function SettingsPanel({
       </div>
 
       <div className="settings-body">
+        <section className="settings-section">
+          <div className="settings-section__title">
+            <span>字号</span>
+            <small>{settings.fontSize} px</small>
+          </div>
+          <div className="stepper-row">
+            <button
+              className="stepper-button stepper-button--small"
+              onClick={() => onChange({ fontSize: Math.max(14, settings.fontSize - 1) })}
+              aria-label="减小字号"
+            >
+              A
+            </button>
+            <input
+              type="range"
+              min={14}
+              max={30}
+              step={1}
+              value={settings.fontSize}
+              aria-label="字号"
+              onChange={(event) => onChange({ fontSize: Number(event.target.value) })}
+            />
+            <button
+              className="stepper-button stepper-button--large"
+              onClick={() => onChange({ fontSize: Math.min(30, settings.fontSize + 1) })}
+              aria-label="增大字号"
+            >
+              A
+            </button>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="settings-section__title">
+            <span>行距</span>
+            <small>{settings.lineHeight.toFixed(1)}</small>
+          </div>
+          <input
+            type="range"
+            min={1.4}
+            max={2.4}
+            step={0.1}
+            value={settings.lineHeight}
+            aria-label="行距"
+            onChange={(event) => onChange({ lineHeight: Number(event.target.value) })}
+          />
+        </section>
+
         <section className="settings-section">
           <div className="settings-section__title">
             <span>翻页方式</span>
@@ -303,37 +350,6 @@ export function SettingsPanel({
 
         <section className="settings-section">
           <div className="settings-section__title">
-            <span>字号</span>
-            <small>{settings.fontSize} px</small>
-          </div>
-          <div className="stepper-row">
-            <button
-              className="stepper-button stepper-button--small"
-              onClick={() => onChange({ fontSize: Math.max(14, settings.fontSize - 1) })}
-              aria-label="减小字号"
-            >
-              A
-            </button>
-            <input
-              type="range"
-              min={14}
-              max={30}
-              step={1}
-              value={settings.fontSize}
-              onChange={(event) => onChange({ fontSize: Number(event.target.value) })}
-            />
-            <button
-              className="stepper-button stepper-button--large"
-              onClick={() => onChange({ fontSize: Math.min(30, settings.fontSize + 1) })}
-              aria-label="增大字号"
-            >
-              A
-            </button>
-          </div>
-        </section>
-
-        <section className="settings-section">
-          <div className="settings-section__title">
             <span>字重</span>
             <small>笔画粗细</small>
           </div>
@@ -350,21 +366,6 @@ export function SettingsPanel({
               </button>
             ))}
           </div>
-        </section>
-
-        <section className="settings-section">
-          <div className="settings-section__title">
-            <span>行距</span>
-            <small>{settings.lineHeight.toFixed(1)}</small>
-          </div>
-          <input
-            type="range"
-            min={1.4}
-            max={2.4}
-            step={0.1}
-            value={settings.lineHeight}
-            onChange={(event) => onChange({ lineHeight: Number(event.target.value) })}
-          />
         </section>
 
         <section className="settings-section">

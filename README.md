@@ -10,12 +10,19 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.11](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.11) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.11_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.13](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.13) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.13_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.14](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.14) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.14_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.14](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.14) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.14_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
+
+### Windows 0.34.14 更新
+
+- Windows Local 和 Online 的书架统一整理了网格和列表。打开书籍、置顶和更多操作各有入口，键盘也能操作书架菜单。
+- EPUB、TXT、MOBI、AZW3 和 PDF 的阅读页统一了返回书架、目录和全文搜索的位置，并将低频操作收进菜单。
+- EPUB 排版设置与正文并排，调整字号和行距时可以直接查看效果。应用设置按功能分区，弹窗关闭后焦点返回原入口。
+- Online 版整理了书城、在线书库、书籍详情和下载面板的布局，方便在窄桌面窗口中找书和操作。
 
 ### Online 0.34.13 更新
 

@@ -34,21 +34,6 @@ export function UninstallDialog({ open, onClose, onConfirm }: UninstallDialogPro
     }
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      event.stopPropagation();
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, busy, onClose]);
-
   if (!open) return null;
 
   const submit = async () => {

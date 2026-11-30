@@ -40,7 +40,7 @@ export function StoreDownloadPanel({
   open, onClose, jobs, onCancel, onRetry, onDismiss,
 }: Omit<JobControls, "canRetry"> & { open: boolean; onClose: () => void; jobs: StoreDownloadJob[] }) {
   return (
-    <Modal open={open} onClose={onClose} ariaLabel="下载任务" ariaModal className="store-download-panel">
+    <Modal open={open} onClose={onClose} ariaLabel="下载任务" className="store-download-panel">
       <header>
         <h2>下载任务</h2>
         <button type="button" className="icon-button" aria-label="关闭下载任务" onClick={onClose}><Icon name="x" size={17} /></button>

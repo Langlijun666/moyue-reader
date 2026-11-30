@@ -34,6 +34,7 @@ import { TocPanel } from "./TocPanel";
 import { IS_ANDROID } from "../lib/platform";
 import { TtsPlayer, type TtsChapter } from "./TtsPlayer";
 import { ReaderToolsPanel } from "./ReaderToolsPanel";
+import { ReaderAction, ReaderNavigation } from "./ReaderNavigation";
 
 interface SelectionDraft {
   cfi: string;
@@ -55,8 +56,6 @@ interface ReaderProps {
   onProgress: (progress: Progress) => void;
   onSettingsChange: (patch: Partial<ReaderSettings>) => void;
   onChangeCover: () => void;
-  sidebarHidden: boolean;
-  onToggleSidebar: () => void;
   onOpenMusic: () => void;
   onToggleTheme: () => void;
   onQuickOpenShortcut: (event: KeyboardEvent) => boolean;
@@ -102,13 +101,12 @@ export function Reader({
   onProgress,
   onSettingsChange,
   onChangeCover,
-  sidebarHidden,
-  onToggleSidebar,
   onOpenMusic,
   onToggleTheme,
   onQuickOpenShortcut,
 }: ReaderProps) {
   const viewerRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
   const bookRef = useRef<any>(null);
   const renditionRef = useRef<any>(null);
   const tocRef = useRef<TocEntry[]>([]);
@@ -141,6 +139,7 @@ export function Reader({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [toolsTab, setToolsTab] = useState<ToolsTab>("search");
   const [anchorWarning, setAnchorWarning] = useState("");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
@@ -546,6 +545,7 @@ export function Reader({
     let removeScrollListener: (() => void) | null = null;
     let resizeTimer = 0;
     let resizeHandler: (() => void) | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     let scrollTimer = 0;
     let saveVisibleLocation: (() => void) | undefined;
     const opening = new AbortController();
@@ -585,9 +585,11 @@ export function Reader({
           initializedTxtAnchors.current = true;
         }
 
+        let layoutWidth = viewer.clientWidth || 900;
+        let layoutHeight = viewer.clientHeight || 640;
         const rendition = book.renderTo(viewer, {
-          width: viewer.clientWidth || 900,
-          height: viewer.clientHeight || 640,
+          width: layoutWidth,
+          height: layoutHeight,
           flow: isScrollMode ? "scrolled-continuous" : "paginated",
           ...(isScrollMode ? { manager: "continuous" } : {}),
           spread: effectiveColumns === 2 && !isScrollMode ? "always" : "none",
@@ -793,23 +795,54 @@ export function Reader({
         viewer.addEventListener("wheel", onWheel, { passive: false });
         removeViewerWheel = () => viewer.removeEventListener("wheel", onWheel);
 
+        let resizeAfterDisplay = false;
         const onResize = () => {
           if (resizeTimer) window.clearTimeout(resizeTimer);
           resizeTimer = window.setTimeout(() => {
             if (renditionRef.current !== rendition) return;
             const width = viewer.clientWidth;
             const height = viewer.clientHeight;
-            if (width > 0 && height > 0) {
+            resizeAfterDisplay = false;
+            if (width > 0 && height > 0 && (width !== layoutWidth || height !== layoutHeight)) {
               try {
-                rendition.resize(width, height);
+                const location = rendition.currentLocation();
+                const saved = currentCfiRef.current;
+                const start = location?.start?.cfi;
+                const pagedAnchor = saved && start && cfiIsWithin(saved, start, location.end?.cfi)
+                  ? saved
+                  : start;
+                const anchor = isScrollMode ? currentScrollCfi() || start : pagedAnchor;
+                if (!anchor) {
+                  resizeAfterDisplay = true;
+                  return;
+                }
+                if (!isScrollMode) preferredPagedCfi.current = anchor;
+                // epub.js clears its views and only reloads them automatically after reporting a location.
+                const willRestore = Boolean(rendition.location?.start);
+                rendition.resize(width, height, anchor);
+                if (!willRestore) void rendition.display(anchor).catch(() => undefined);
+                layoutWidth = width;
+                layoutHeight = height;
               } catch {
                 // The rendition may be between teardown and re-render.
               }
             }
           }, 120);
         };
-        resizeHandler = onResize;
-        window.addEventListener("resize", onResize);
+        const retryResize = () => {
+          if (!resizeAfterDisplay) return;
+          resizeAfterDisplay = false;
+          onResize();
+        };
+        rendition.on("rendered", retryResize);
+        rendition.on("relocated", retryResize);
+        if (!IS_ANDROID && typeof ResizeObserver !== "undefined") {
+          resizeObserver = new ResizeObserver(onResize);
+          resizeObserver.observe(viewer);
+        } else {
+          resizeHandler = onResize;
+          window.addEventListener("resize", onResize);
+        }
 
         const navigation = await book.loaded.navigation;
         if (disposed) return;
@@ -860,10 +893,7 @@ export function Reader({
           }
         };
         applyHighlightsRef.current = applyHighlights;
-        openHighlightRef.current = () => {
-          setToolsTab("highlights");
-          setToolsOpen(true);
-        };
+        openHighlightRef.current = () => openTools("highlights");
         rendition.on("rendered", applyHighlights);
         applyHighlights();
 
@@ -1002,6 +1032,7 @@ export function Reader({
       opening.abort();
       applyHighlightsRef.current = () => {};
       openHighlightRef.current = () => {};
+      resizeObserver?.disconnect();
       if (resizeHandler) window.removeEventListener("resize", resizeHandler);
       if (resizeTimer) window.clearTimeout(resizeTimer);
       removeViewerWheel?.();
@@ -1238,9 +1269,9 @@ export function Reader({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.currentTarget !== window && onQuickOpenShortcut(event)) return;
       const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -1261,6 +1292,8 @@ export function Reader({
         else if (settingsOpen) setSettingsOpen(false);
         return;
       }
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (event.key === " " && target?.closest?.("button, a")) return;
       if (!ready || tocOpen || settingsOpen || ttsOpen || toolsOpen) return;
 
       if (settings.readingMode === "scroll") {
@@ -1394,6 +1427,32 @@ export function Reader({
     setTtsOpen(false);
     setToolsTab(tab);
     setToolsOpen(true);
+  };
+
+  const toggleToc = () => {
+    setSettingsOpen(false);
+    setToolsOpen(false);
+    setTtsOpen(false);
+    setTocOpen((open) => !open);
+  };
+
+  const toggleSettings = () => {
+    setTocOpen(false);
+    setToolsOpen(false);
+    setTtsOpen(false);
+    setSettingsOpen((open) => !open);
+  };
+
+  const openTts = () => {
+    setTocOpen(false);
+    setToolsOpen(false);
+    setSettingsOpen(false);
+    setTtsOpen(true);
+  };
+
+  const closeMore = () => {
+    moreRef.current?.querySelector("button")?.focus();
+    setMoreOpen(false);
   };
 
   const getSearchIndex = async (): Promise<SearchIndexSection[]> => {
@@ -1776,108 +1835,69 @@ export function Reader({
       }}
     >
       <header className="reader__topbar">
-        <button className="icon-button icon-button--quiet" onClick={returnToShelf} aria-label="回到书架">
-          <Icon name="arrow-left" size={20} />
-        </button>
-        <button
-          className={`icon-button icon-button--quiet desktop-only ${sidebarHidden ? "icon-button--active" : ""}`}
-          onClick={onToggleSidebar}
-          aria-label={sidebarHidden ? "显示书架" : "隐藏书架"}
-          title={sidebarHidden ? "显示书架 (Ctrl+B)" : "隐藏书架 (Ctrl+B)"}
-        >
-          <Icon name="sidebar" size={19} />
-        </button>
+        <ReaderNavigation
+          onBack={returnToShelf}
+          tocOpen={tocOpen}
+          onToc={toggleToc}
+          searchOpen={toolsOpen && toolsTab === "search"}
+          onSearch={() => {
+            if (toolsOpen && toolsTab === "search") setToolsOpen(false);
+            else openTools("search");
+          }}
+          desktopTools
+        />
         <div className="reader__identity">
-          <span className="reader__title">{meta.title}</span>
+          <span className="reader__title" title={meta.title}>{meta.title}</span>
           <span className="reader__author">{meta.author}</span>
         </div>
         <div className="reader__chapter-label">
-          <span>{currentLabel}</span>
+          <span title={currentLabel}>{currentLabel}</span>
         </div>
-        <div className="reader__tools">
-          <button
-            className={`icon-button ${toolsOpen ? "icon-button--active" : ""}`}
+        <div className="reader__tools desktop-only">
+          <ReaderAction
+            icon="pen"
+            label="划线与笔记"
+            text="笔记"
+            expanded={toolsOpen && toolsTab !== "search"}
             onClick={() => {
-              if (toolsOpen) setToolsOpen(false);
-              else openTools("search");
-            }}
-            title="全文搜索 (Ctrl+F)"
-            aria-label="全文搜索"
-          >
-            <Icon name="search" size={19} />
-          </button>
-          <button
-            className={`icon-button ${toolsOpen && toolsTab === "highlights" ? "icon-button--active" : ""}`}
-            onClick={() => {
-              if (toolsOpen && toolsTab === "highlights") setToolsOpen(false);
+              if (toolsOpen && toolsTab !== "search") setToolsOpen(false);
               else openTools("highlights");
             }}
-            title="划线与笔记"
-            aria-label="划线与笔记"
-          >
-            <Icon name="pen" size={18} />
-          </button>
-          <button
-            className="icon-button desktop-only"
-            onClick={onToggleTheme}
-            title={`切换主题（当前：${themeLabel}）`}
-            aria-label={`切换主题，当前${themeLabel}`}
-          >
-            <Icon name={themeIcon} size={19} />
-          </button>
-          <button
-            className="icon-button desktop-only"
-            onClick={onOpenMusic}
-            title="音乐"
-            aria-label="打开音乐"
-          >
-            <Icon name="music" size={19} />
-          </button>
-          <button
-            className={`icon-button desktop-only ${ttsOpen ? "icon-button--active" : ""}`}
-            onClick={() => {
-              setTocOpen(false);
-              setSettingsOpen(false);
-              setTtsOpen((open) => !open);
+          />
+          <ReaderAction icon="settings" label="阅读设置" text="设置" expanded={settingsOpen} onClick={toggleSettings} />
+          <div
+            className="reader-more"
+            ref={moreRef}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false);
             }}
-            aria-label="听书"
-            title="听书"
-            disabled={!ready}
-          >
-            <Icon name="headphones" size={19} />
-          </button>
-          <button
-            className="icon-button desktop-only"
-            onClick={onChangeCover}
-            title="更换封面"
-            aria-label="更换封面"
-          >
-            <Icon name="image" size={19} />
-          </button>
-          <button
-            className={`icon-button ${tocOpen ? "icon-button--active" : ""}`}
-            onClick={() => {
-              setSettingsOpen(false);
-              setTtsOpen(false);
-              setTocOpen((open) => !open);
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && moreOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeMore();
+              }
             }}
-            aria-label="目录"
-            title="目录"
           >
-            <Icon name="list" size={19} />
-          </button>
-          <button
-            className={`icon-button ${settingsOpen ? "icon-button--active" : ""}`}
-            onClick={() => {
-              setTocOpen(false);
-              setTtsOpen(false);
-              setSettingsOpen((open) => !open);
-            }}
-            aria-label="阅读设置"
-            title="阅读设置"
-          >
-            <Icon name="settings" size={19} />
-          </button>
+            <ReaderAction icon="more" label="更多阅读操作" text="更多" expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)} />
+            {moreOpen ? (
+              <div className="reader-more__actions">
+                <button type="button" onClick={() => { closeMore(); if (ttsOpen) setTtsOpen(false); else openTts(); }} disabled={!ready}>
+                  <Icon name="headphones" size={16} />{ttsOpen ? "收起听书" : "听书"}
+                </button>
+                <button type="button" onClick={() => { closeMore(); onToggleTheme(); }}>
+                  <Icon name={themeIcon} size={16} />切换主题
+                  <small>{themeLabel}</small>
+                </button>
+                <button type="button" onClick={() => { closeMore(); onOpenMusic(); }}>
+                  <Icon name="music" size={16} />音乐
+                </button>
+                <button type="button" onClick={() => { closeMore(); onChangeCover(); }}>
+                  <Icon name="image" size={16} />更换封面
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -1908,7 +1928,7 @@ export function Reader({
       ) : null}
 
       <div
-        className={`reader__stage page-effect-${settings.pageEffect} ${flip ? `is-turning is-turning--${flip}` : ""}`}
+        className={`reader__stage page-effect-${settings.pageEffect} ${settingsOpen && !IS_ANDROID ? "reader__stage--settings-preview" : ""} ${flip ? `is-turning is-turning--${flip}` : ""}`}
       >
         <div ref={viewerRef} className="reader__viewport" />
 
@@ -1952,7 +1972,7 @@ export function Reader({
 
         {settingsOpen ? (
           <>
-            <div className="drawer-backdrop" onClick={() => setSettingsOpen(false)} />
+            {IS_ANDROID ? <div className="drawer-backdrop" onClick={() => setSettingsOpen(false)} /> : null}
             <SettingsPanel
               settings={settings}
               onChange={onSettingsChange}
@@ -2113,7 +2133,7 @@ export function Reader({
 
       <TtsPlayer
         open={ttsOpen}
-        onOpen={() => setTtsOpen(true)}
+        onOpen={openTts}
         onClose={() => setTtsOpen(false)}
         chapterLabel={currentLabel}
         loadCurrentChapter={loadCurrentChapterText}

@@ -19,7 +19,6 @@ export function QuickOpen({ books, progressMap, onClose, onOpen }: QuickOpenProp
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
   const selectedRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const ordered = useMemo(
@@ -38,30 +37,14 @@ export function QuickOpen({ books, progressMap, onClose, onOpen }: QuickOpenProp
   const selected = results[selectedIndex];
 
   useEffect(() => {
-    const previousFocus = document.activeElement;
-    inputRef.current?.focus();
-    return () => {
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-    };
-  }, []);
-
-  useEffect(() => {
     selectedRef.current?.scrollIntoView({ block: "nearest" });
   }, [selected?.id, selectedIndex]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    event.stopPropagation();
     if (event.nativeEvent.isComposing) return;
     if (isQuickOpenShortcut(event.nativeEvent)) {
       event.preventDefault();
       inputRef.current?.focus();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      onClose();
-    } else if (event.key === "Tab") {
-      event.preventDefault();
-      if (event.target === inputRef.current) closeRef.current?.focus();
-      else inputRef.current?.focus();
     } else if (event.target === inputRef.current && selected) {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -75,13 +58,14 @@ export function QuickOpen({ books, progressMap, onClose, onOpen }: QuickOpenProp
   };
 
   return (
-    <Modal open onClose={onClose} ariaLabel="快速打开" ariaModal className="quick-open">
+    <Modal open onClose={onClose} ariaLabel="快速打开" className="quick-open">
       <div className="quick-open__body" onKeyDown={handleKeyDown}>
         <div className="quick-open__head">
           <label className="search-field">
             <Icon name="search" size={17} />
             <input
               ref={inputRef}
+              data-modal-autofocus
               role="combobox"
               aria-label="搜索本地书籍"
               aria-autocomplete="list"
@@ -96,7 +80,7 @@ export function QuickOpen({ books, progressMap, onClose, onOpen }: QuickOpenProp
               }}
             />
           </label>
-          <button ref={closeRef} type="button" className="icon-button" onClick={onClose} aria-label="关闭快速打开">
+          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭快速打开">
             <Icon name="x" size={17} />
           </button>
         </div>

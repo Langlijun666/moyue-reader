@@ -1395,8 +1395,6 @@ export default function App() {
             onProgress={handleProgress}
             onSettingsChange={updateSettings}
             onChangeCover={() => requestCoverChange(active)}
-            sidebarHidden={sidebarHidden}
-            onToggleSidebar={() => setSidebarHidden((hidden) => !hidden)}
             onOpenMusic={() => setMusicOpen(true)}
             onToggleTheme={toggleTheme}
             onQuickOpenShortcut={handleQuickOpenShortcut}
@@ -1429,7 +1427,6 @@ export default function App() {
             onImport={() => fileInputRef.current?.click()}
             onSample={() => void loadSample()}
             busy={busy}
-            onOpenMusic={() => setMusicOpen(true)}
           />
         )}
       </main>

@@ -1,27 +1,111 @@
-import { useRef, type ReactNode, type TouchEvent } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type TouchEvent } from "react";
 import { IS_ANDROID } from "../lib/platform";
 
 interface ModalProps {
   open: boolean;
   onClose: () => void;
   ariaLabel: string;
-  ariaModal?: boolean;
   layerClassName?: string;
   className?: string;
   children: ReactNode;
+}
+
+interface ModalEntry {
+  dialog: HTMLElement;
+  returnFocus: HTMLElement | null;
+}
+
+const openDialogs: ModalEntry[] = [];
+const topDialog = () => openDialogs[openDialogs.length - 1];
+
+function updateDialogStack() {
+  const top = topDialog()?.dialog ?? null;
+  for (const { dialog } of openDialogs) {
+    dialog.inert = top !== dialog && !dialog.contains(top);
+  }
+}
+
+function isVisible(element: HTMLElement): boolean {
+  return element.isConnected && element.getClientRects().length > 0 &&
+    getComputedStyle(element).visibility === "visible" && !element.closest("[inert]");
+}
+
+function tabStops(dialog: HTMLElement): HTMLElement[] {
+  return [...dialog.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]")].filter(
+    (element) => element.tabIndex >= 0 && !element.matches(":disabled") && isVisible(element),
+  );
+}
+
+function focusDialog(dialog: HTMLElement) {
+  const initial = dialog.querySelector<HTMLElement>("[data-modal-autofocus]");
+  (initial && !initial.matches(":disabled") && isVisible(initial) ? initial : tabStops(dialog)[0] ?? dialog).focus();
 }
 
 export function Modal({
   open,
   onClose,
   ariaLabel,
-  ariaModal,
   layerClassName = "modal-backdrop",
   className,
   children,
 }: ModalProps) {
   const sheetRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
   const dragRef = useRef({ active: false, startY: 0, dy: 0 });
+
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+
+  useLayoutEffect(() => {
+    const dialog = sheetRef.current;
+    if (!open || !dialog) return;
+    const previous = document.activeElement;
+    const entry: ModalEntry = { dialog, returnFocus: previous instanceof HTMLElement ? previous : null };
+    openDialogs.push(entry);
+    updateDialogStack();
+    focusDialog(dialog);
+
+    const guardFocus = (event: FocusEvent) => {
+      if (topDialog() === entry && event.target instanceof Node && !dialog.contains(event.target)) focusDialog(dialog);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (topDialog() !== entry || event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+      } else if (event.key === "Tab") {
+        const stops = tabStops(dialog);
+        const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
+        const active = document.activeElement;
+        if (!stops.length || active === edge || !stops.some((element) => element === active)) {
+          event.preventDefault();
+          (stops[event.shiftKey ? stops.length - 1 : 0] ?? dialog).focus();
+        }
+      }
+    };
+    document.addEventListener("focusin", guardFocus);
+    document.addEventListener("keydown", onKeyDown, true);
+
+    return () => {
+      document.removeEventListener("focusin", guardFocus);
+      document.removeEventListener("keydown", onKeyDown, true);
+      const wasTop = topDialog() === entry;
+      const index = openDialogs.indexOf(entry);
+      const next = openDialogs[index + 1];
+      if (next?.returnFocus && dialog.contains(next.returnFocus)) next.returnFocus = entry.returnFocus;
+      openDialogs.splice(index, 1);
+      dialog.inert = false;
+      updateDialogStack();
+      if (!wasTop) return;
+      const underlying = topDialog()?.dialog;
+      if (entry.returnFocus && isVisible(entry.returnFocus) && (!underlying || underlying.contains(entry.returnFocus))) {
+        entry.returnFocus.focus({ preventScroll: true });
+      }
+      if (underlying && !underlying.contains(document.activeElement)) focusDialog(underlying);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -67,13 +151,23 @@ export function Modal({
   };
 
   return (
-    <div className={`modal-layer ${layerClassName}`} onMouseDown={onClose}>
+    <div
+      className={`modal-layer ${layerClassName}`}
+      onMouseDown={(event) => {
+        if (topDialog()?.dialog === sheetRef.current) {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+    >
       <section
         ref={sheetRef}
         className={className}
         role="dialog"
         aria-label={ariaLabel}
-        aria-modal={ariaModal}
+        aria-modal="true"
+        tabIndex={-1}
+        onKeyDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div

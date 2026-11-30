@@ -10,7 +10,7 @@ import { GutenbergStore } from "./GutenbergStore";
 import { BookStore } from "./BookStore";
 import { Wenku8Store } from "./Wenku8Store";
 import { StoreBookDetail } from "./StoreBookDetail";
-import { StoreEntries, StoreSearch } from "./StoreCatalogViews";
+import { StoreEntries, StoreSearchResults, useStoreSearch } from "./StoreCatalogViews";
 import { StoreDownloadPanel, StoreJobStatus } from "./StoreDownloadPanel";
 
 interface OnlineLibraryProps {
@@ -27,7 +27,7 @@ type StoreView = StoreSource | "search" | "wishlist";
 
 const VIEWS: { id: StoreView; label: string }[] = [
   ...STORE_SOURCES,
-  { id: "search", label: "跨书源搜索" },
+  { id: "search", label: "搜索结果" },
   { id: "wishlist", label: "想读" },
 ];
 
@@ -41,6 +41,15 @@ export function OnlineLibrary({
   const [wishlistError, setWishlistError] = useState(false);
   const shelf = useMemo(() => indexStoreBooks(books), [books]);
   const { jobs, start, cancel, dismiss } = useStoreDownloads(onImport);
+  const containerRef = useRef<HTMLElement>(null);
+  const [query, setQuery] = useState("");
+  const { term, results, submit, retry: retrySearch } = useStoreSearch();
+
+  const showView = (next: StoreView) => {
+    setDetail(null);
+    setView(next);
+    if (containerRef.current) containerRef.current.scrollTop = 0;
+  };
 
   // A completed background job must not pull the reader away from another view.
   const context = useRef({ open, view, detail, downloadsOpen, revision: 0 });
@@ -60,13 +69,8 @@ export function OnlineLibrary({
       if (downloadsOpen) onCloseDownloads();
       else setDetail(null);
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeOverlay(event);
-    };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("moyue:android-back", closeOverlay);
     return () => {
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("moyue:android-back", closeOverlay);
     };
   }, [open, detail, downloadsOpen, onCloseDownloads]);
@@ -113,23 +117,47 @@ export function OnlineLibrary({
 
   return (
     <>
-      <section className="online-store" role="dialog" aria-label="书城" hidden={!open} style={open ? undefined : { display: "none" }}>
+      <section ref={containerRef} className="online-store" role="dialog" aria-label="书城" hidden={!open}>
         <header className="online-store__head">
-          <div className="store-source" role="tablist" aria-label="书城来源">
-            {VIEWS.map((item) => (
-              <button key={item.id} type="button" role="tab" aria-selected={view === item.id}
-                className={view === item.id ? "is-active" : ""}
-                onClick={() => {
-                  setDetail(null);
-                  setView(item.id);
-                }}>
-                {item.label}
+          <div className="online-store__head-inner">
+            <div className="online-store__top">
+              <h2>书城</h2>
+              <form
+                className="online-store__search"
+                role="search"
+                aria-label="跨书源搜索"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const keyword = query.trim();
+                  if (!keyword) return;
+                  submit(keyword);
+                  showView("search");
+                }}
+              >
+                <input
+                  aria-label="搜索所有书源"
+                  placeholder="搜索所有书源"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                <button type="submit" className="button button--primary" disabled={!query.trim()}>
+                  <Icon name="search" size={15} />搜索
+                </button>
+              </form>
+              <button type="button" className="icon-button" onClick={onClose} aria-label="返回书架" title="返回书架">
+                <Icon name="x" size={18} />
               </button>
-            ))}
+            </div>
+            <div className="store-source" role="tablist" aria-label="书城来源">
+              {VIEWS.filter((item) => item.id !== "search" || term).map((item) => (
+                <button key={item.id} type="button" role="tab" aria-selected={view === item.id}
+                  className={view === item.id ? "is-active" : ""}
+                  onClick={() => showView(item.id)}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="返回书架">
-            <Icon name="x" size={18} />
-          </button>
         </header>
 
         {visited.map((id) => (
@@ -148,7 +176,9 @@ export function OnlineLibrary({
                   shelf.has(storeKey(entry)) ? "打开阅读 →" : "下载 EPUB →"} />
               </>
             ) : null}
-            {id === "search" ? <StoreSearch onSelect={select} shelf={shelf} /> : null}
+            {id === "search" ? (
+              <StoreSearchResults term={term} results={results} onRetry={retrySearch} onSelect={select} shelf={shelf} />
+            ) : null}
             {id === "wishlist" ? (
               <div className="store-catalog">
                 <h2>想读</h2>

@@ -124,15 +124,9 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
 
   return (
     <div className="book-store">
-      <div className="store-hero">
-        <span className="eyebrow">ONLINE STORE · 线上书城</span>
-        <h2>
-          把热榜上的书，
-          <br />
-          放进自己的书架。
-        </h2>
+      <div className="store-source-search">
         <form
-          className="online-store__search store-search"
+          className="online-store__search"
           onSubmit={(event) => {
             event.preventDefault();
             void runSearch(term);
@@ -140,17 +134,17 @@ export function BookStore({ onSelect }: { onSelect: (book: StoreEntry) => void }
         >
           <input
             value={term}
-            placeholder="搜索书名（需完整书名，例如 文豪1978）"
+            placeholder="仅搜线上书城 · 需完整书名"
             aria-label="搜索线上书城"
             onChange={(event) => setTerm(event.target.value)}
           />
-          <button className="button button--primary" type="submit" disabled={loading}>
+          <button className="button button--ghost" type="submit" disabled={loading || !term.trim()} aria-label="搜索线上书城">
             <Icon name="search" size={16} />
             {mode === "search" && loading ? "正在搜索…" : "搜索"}
           </button>
         </form>
-        <p className="store-hero__note">
-          内容来自第三方站点，仅供个人阅读；下载后会自动转成 TXT 保存到本地书架。
+        <p>
+          第三方书源，下载为 TXT 后保存到本地书架。
         </p>
       </div>
 

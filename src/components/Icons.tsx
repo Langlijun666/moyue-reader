@@ -40,6 +40,7 @@ export type IconName =
   | "folder"
   | "tag"
   | "refresh"
+  | "more"
   | "chevron-down";
 
 const paths: Record<IconName, React.ReactNode> = {
@@ -133,6 +134,7 @@ const paths: Record<IconName, React.ReactNode> = {
     </>
   ),
   "chevron-down": <path d="m6 9 6 6 6-6" />,
+  more: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth={3} />,
   pin: <path d="M16 3H8m7 0v6l4 4v2H5v-2l4-4V3m3 12v6" />,
   image: (
     <>

@@ -125,7 +125,7 @@ test("Online stacks existing generated volumes and preserves a separate book and
     await page.goto(origin + fixture);
     const progress = await page.evaluate(() => window.regressions.prepareLegacyVolumes());
     await page.goto(origin);
-    const stack = page.getByRole("button", { name: /旧版测试小说/ }).filter({ hasText: "共 2 卷" });
+    const stack = page.getByRole("button", { name: "旧版测试小说，共 2 卷", exact: true });
     await stack.waitFor();
     await page.getByText("旧版测试小说 卷03 · 第03卷序章", { exact: true }).waitFor();
     await stack.click();
@@ -177,7 +177,7 @@ for (const mode of ["local", "online"]) {
       const quickButton = page.getByRole("button", { name: "快速打开", exact: true });
       const dialog = page.getByRole("dialog", { name: "快速打开" });
       const search = dialog.getByRole("combobox", { name: "搜索本地书籍" });
-      const stack = page.locator(".full-shelf__grid").getByRole("heading", { name: "旧版测试小说", exact: true });
+      const stack = page.getByRole("button", { name: "旧版测试小说，共 2 卷", exact: true });
       await stack.waitFor();
       await quickButton.focus();
       await page.keyboard.press("Control+k");
@@ -242,13 +242,69 @@ for (const mode of ["local", "online"]) {
       await page.getByRole("button", { name: /单本分类/ }).click();
       assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章"]);
       await page.getByRole("button", { name: "全部", exact: true }).click();
-      const filter = page.getByRole("textbox", { name: "搜索书架" });
+      const filter = page.getByRole("textbox", { name: "筛选书架" });
       await filter.fill("第03卷序章");
       assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章"]);
       await filter.clear();
       await stackPin.click();
       assert.equal(await stackPin.getAttribute("aria-pressed"), "false");
       assert.deepEqual(await rowTitles.allTextContents(), ["旧版测试小说 卷03 · 第03卷序章", "旧版测试小说"]);
+    }, { mode });
+  });
+
+  test(`${mode} keeps shelf actions separate from opening the book in both layouts`, { timeout: 35_000 }, async () => {
+    await withPage(async (page) => {
+      const button = (name) => page.getByRole("button", { name, exact: true });
+      await page.goto(origin);
+      await page.getByRole("heading", { name: "书架还是空的" }).waitFor();
+      assert.equal(await button("导入书籍").count(), 1);
+      assert.equal(await page.getByRole("textbox", { name: "筛选书架" }).count(), 0);
+
+      await page.goto(origin + fixture);
+      await page.evaluate(() => window.regressions.prepareLegacyVolumes());
+      await page.goto(origin);
+      await page.setViewportSize({ width: 900, height: 620 });
+      const name = "旧版测试小说 卷03 · 第03卷序章";
+      const more = button(`《${name}》的更多操作`);
+      await more.waitFor();
+      await more.focus();
+      await more.press("Space");
+      assert.equal(await more.getAttribute("aria-expanded"), "true");
+      await page.keyboard.press("Tab");
+      assert.equal(await button("加入分类").evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press("Escape");
+      assert.equal(await more.getAttribute("aria-expanded"), "false");
+      assert.equal(await more.evaluate((element) => element === document.activeElement), true);
+
+      await more.click();
+      await button("加入分类").click();
+      const categoryDialog = page.getByRole("dialog", { name: "把书加入分类" });
+      await categoryDialog.waitFor();
+      assert.equal(await page.locator(".reader__title").count(), 0);
+      await categoryDialog.getByRole("button", { name: "关闭分类选择", exact: true }).click();
+
+      await button("切换为列表模式").click();
+      const row = page.locator(".shelf-row").filter({ has: button(name) });
+      assert.equal(await row.getByText("未读", { exact: true }).count(), 1);
+      await more.click();
+      const chooser = page.waitForEvent("filechooser");
+      await button("更换封面").click();
+      await (await chooser).setFiles("public/favicon.png");
+      await row.locator(".book-cover--image img").waitFor();
+      assert.equal(await page.locator(".reader__title").count(), 0);
+
+      await more.click();
+      let confirmation = "";
+      page.once("dialog", async (dialog) => {
+        confirmation = dialog.message();
+        await dialog.dismiss();
+      });
+      await button("从书架移除").click();
+      assert.match(confirmation, /旧版测试小说.*移除/);
+      const cover = await row.locator(".shelf-row__cover").boundingBox();
+      assert.ok(cover);
+      await page.mouse.click(cover.x + cover.width / 2, cover.y + cover.height / 2);
+      await page.locator(".reader__title").filter({ hasText: "第03卷序章" }).waitFor();
     }, { mode });
   });
 }
@@ -316,6 +372,138 @@ test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layo
     await page.waitForFunction((hidden) =>
       document.querySelector(".app").classList.contains("app--sidebar-hidden") !== hidden, initiallyHidden);
   }, { context: { viewport: { width: 1250, height: 620 } } });
+});
+
+test("Desktop readers share navigation and EPUB typography changes are visible beside the settings", { timeout: 45_000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(origin);
+    const importInput = page.locator('input[type=file][multiple]');
+    await importInput.setInputFiles({ name: "fixture.epub", mimeType: "application/epub+zip", buffer: sample });
+    const toolbar = page.locator(".reader__topbar, .pdf-reader__head");
+    const action = (name) => toolbar.getByRole("button", { name, exact: true });
+    await action("目录").click();
+    await page.getByRole("button", { name: "一间朝南的书房", exact: true }).click();
+    const chapter = page.locator(".reader__chapter-label");
+    await chapter.filter({ hasText: "一间朝南的书房" }).waitFor({ state: "attached" });
+    const navigationPositions = () => Promise.all(["回到书架", "目录", "全文搜索"].map((name) => action(name).boundingBox()));
+    const epubNav = await navigationPositions();
+
+    const more = action("更多阅读操作");
+    await more.press("Space");
+    await action("更换封面").waitFor();
+    await action("音乐").waitFor();
+    await action("听书").waitFor();
+    await more.press("Escape");
+    assert.equal(await action("更换封面").count(), 0);
+
+    const viewport = page.locator(".reader__viewport");
+    const full = await viewport.boundingBox();
+    await action("阅读设置").click();
+    const settings = page.getByRole("dialog", { name: "阅读设置" });
+    const box = await settings.boundingBox();
+    const preview = await viewport.boundingBox();
+    assert.ok(preview.width < full.width && preview.x + preview.width <= box.x);
+    assert.equal(await page.locator(".drawer-backdrop").count(), 0);
+    await page.waitForFunction(() => {
+      const view = document.querySelector(".reader__viewport");
+      const container = view.querySelector(".epub-container");
+      return container && container.clientWidth <= view.clientWidth + 1;
+    });
+    const font = settings.getByRole("slider", { name: "字号" });
+    const line = settings.getByRole("slider", { name: "行距" });
+    await font.press("ArrowRight");
+    await line.press("ArrowRight");
+    const fontSize = Number(await font.inputValue());
+    const lineHeight = Number(await line.inputValue());
+    await page.waitForFunction(({ fontSize, lineHeight }) => [...document.querySelectorAll(".reader__viewport iframe")].some((frame) => {
+      const doc = frame.contentDocument;
+      if (!doc?.querySelector("h1")?.textContent?.includes("一间朝南的书房")) return false;
+      const css = doc.defaultView.getComputedStyle(doc.body);
+      return parseFloat(css.fontSize) === fontSize && Math.abs(parseFloat(css.lineHeight) / fontSize - lineHeight) < 0.02;
+    }), { fontSize, lineHeight });
+    await line.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+    await chapter.filter({ hasText: "一间朝南的书房" }).waitFor({ state: "attached" });
+    assert.equal((await viewport.boundingBox()).width, full.width);
+
+    await action("阅读设置").click();
+    await settings.getByRole("button", { name: /左右翻页/ }).click();
+    await page.locator(".reader--paginated").waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll(".reader__viewport iframe")].some((frame) =>
+      frame.contentDocument?.querySelector("h1")?.textContent?.includes("一间朝南的书房"),
+    ));
+    await action("阅读设置").click();
+    await settings.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => {
+      const view = document.querySelector(".reader__viewport");
+      const reading = view.querySelector(".epub-container");
+      return reading && Math.abs(view.clientWidth - reading.clientWidth) <= 1 &&
+        [...reading.querySelectorAll("iframe")].some((frame) =>
+          frame.contentDocument?.querySelector("h1")?.textContent?.includes("一间朝南的书房"),
+        );
+    });
+
+    await action("划线与笔记").click();
+    await action("全文搜索").click();
+    await page.getByRole("textbox", { name: "搜索书内内容" }).waitFor();
+    await action("回到书架").click();
+    await importInput.setInputFiles("tests/fixtures/searchable.pdf");
+    await page.locator(".pdf-reader__title").waitFor();
+    const pdfNav = await navigationPositions();
+    assert.deepEqual(pdfNav.map(({ x, y }) => [x, y]), epubNav.map(({ x, y }) => [x, y]));
+    await page.keyboard.press("Control+f");
+    const input = page.getByRole("textbox", { name: "搜索 PDF 内容" });
+    await input.waitFor();
+    assert.equal(await input.evaluate((element) => element === document.activeElement), true);
+    await page.locator(".pdf-reader__title small").filter({ hasText: "1/1 页" }).waitFor();
+    await input.fill("Searchable");
+    await input.press("Enter");
+    await page.locator(".pdf-reader__search-result").filter({ hasText: /Searchable/i }).first().waitFor();
+    await input.press("Escape");
+    await input.waitFor({ state: "hidden" });
+  }, { context: { viewport: { width: 900, height: 620 } } });
+});
+
+test("Desktop settings keep keyboard focus inside the top dialog and return it to the opener", { timeout: 30_000 }, async () => {
+  await withPage(async (page) => {
+    await page.goto(origin);
+    const opener = page.getByRole("button", { name: "设置", exact: true });
+    const settings = page.locator(".app-settings");
+    await opener.click();
+    const close = settings.getByRole("button", { name: "关闭软件设置", exact: true });
+    assert.equal(await close.evaluate((button) => button === document.activeElement), true);
+    assert.equal(await settings.getAttribute("aria-modal"), "true");
+    assert.equal(await settings.locator(".app-theme-option small").first().evaluate((label) => getComputedStyle(label).fontSize), "12px");
+    assert.equal(await page.locator(".app-rail__nav button").first().evaluate((nav) => getComputedStyle(nav).fontSize), "13px");
+
+    await page.keyboard.press("Shift+Tab");
+    const custom = settings.getByRole("button", { name: /自定义/ });
+    assert.equal(await custom.evaluate((button) => button === document.activeElement), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await close.evaluate((button) => button === document.activeElement), true);
+    await opener.focus();
+    assert.equal(await settings.evaluate((dialog) => dialog.contains(document.activeElement)), true);
+
+    const data = settings.getByRole("button", { name: "数据与备份", exact: true });
+    await data.click();
+    assert.equal(await data.getAttribute("aria-pressed"), "true");
+    await settings.getByRole("button", { name: "立即备份" }).waitFor();
+    assert.equal(await custom.count(), 0);
+    await settings.getByRole("button", { name: "更新与关于", exact: true }).click();
+    await settings.getByRole("button", { name: "检查更新", exact: true }).waitFor();
+    const support = settings.getByRole("button", { name: "支持开发", exact: true });
+    await support.click();
+    const sponsor = page.getByRole("dialog", { name: "支持墨阅", exact: true });
+    assert.equal(await sponsor.evaluate((dialog) => dialog.contains(document.activeElement)), true);
+    assert.equal(await settings.evaluate((dialog) => dialog.inert), true);
+    await page.keyboard.press("Escape");
+    await sponsor.waitFor({ state: "hidden" });
+    assert.equal(await settings.evaluate((dialog) => dialog.inert), false);
+    assert.equal(await support.evaluate((button) => button === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+    assert.equal(await opener.evaluate((button) => button === document.activeElement), true);
+  }, { context: { viewport: { width: 900, height: 620 } } });
 });
 
 test("touch Windows stays desktop while Android uses its own behavior", { timeout: 25_000 }, async () => {
@@ -461,10 +649,11 @@ test("Online searches sources independently and keeps same-title listings separa
     await page.evaluate(() => { window.storeJobs.offlineSearch = true; });
     const tab = (name) => page.getByRole("tab", { name, exact: true });
     await page.getByRole("button", { name: "书城", exact: true }).click();
-    await tab("跨书源搜索").click();
-    const search = page.getByRole("textbox", { name: "搜索所有书源" });
+    const header = page.getByRole("search", { name: "跨书源搜索" });
+    const search = header.getByRole("textbox", { name: "搜索所有书源" });
     await search.fill("Wenku Fixture");
     await search.press("Enter");
+    await page.getByRole("heading", { name: "“Wenku Fixture”的搜索结果" }).waitFor();
     const online = page.getByRole("region", { name: "线上书城" });
     const wenku = page.getByRole("region", { name: "轻小说文库" });
     const gutenberg = page.getByRole("region", { name: "公版书" });
@@ -472,12 +661,21 @@ test("Online searches sources independently and keeps same-title listings separa
     await online.getByText("此来源需要完整书名。").waitFor();
     await wenku.getByRole("button", { name: /Wenku Fixture/ }).waitFor();
     await gutenberg.getByRole("button", { name: /Gutenberg Fixture/ }).waitFor();
+    await tab("线上书城").click();
+    await tab("搜索结果").click();
+    assert.equal(await search.inputValue(), "Wenku Fixture");
+    await gutenberg.getByRole("button", { name: /Gutenberg Fixture/ }).waitFor();
     await page.evaluate(() => { window.storeJobs.offlineSearch = false; });
     await online.getByRole("button", { name: "重试此来源" }).click();
     assert.deepEqual(await page.evaluate(() => window.storeJobs.searches.sort()), ["gutenberg", "online", "online", "wenku8"]);
     const firstSource = online.getByRole("button", { name: /Wenku Fixture.+同名作品/ });
     await firstSource.click();
     const details = page.getByRole("dialog", { name: "Wenku Fixture 详情" });
+    assert.equal(await details.evaluate((dialog) => dialog.contains(document.activeElement)), true);
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden" });
+    assert.equal(await firstSource.evaluate((button) => button === document.activeElement), true);
+    await firstSource.click();
     await details.getByRole("button", { name: "加入想读" }).click();
     await details.getByRole("button", { name: "只放进书架" }).click();
     await details.getByText("已在书架", { exact: true }).waitFor();
@@ -493,6 +691,51 @@ test("Online searches sources independently and keeps same-title listings separa
     await details.getByRole("button", { name: "关闭详情" }).click();
     assert.equal(await page.locator(".store-catalog:visible .store-entry-list__row").count(), 1);
     assert.equal(await page.evaluate(() => window.storeJobs.txtSegments.length), 1);
+  }, { mode: "online" });
+});
+
+test("Online shows a full first row at desktop window sizes and keeps global search visible on scroll", async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(mockStore);
+    await page.goto(origin);
+    await page.evaluate(() => {
+      const tauri = window.__TAURI_INTERNALS__;
+      const invoke = tauri.invoke;
+      tauri.invoke = (command, args) => {
+        if (command !== "fetch_store_page" || !args.url.includes("/fenlei/")) return invoke(command, args);
+        return Array.from({ length: 16 }, (_, index) =>
+          `<div class="item"><h3><a href="/${100 + index}/">测试小说 ${index + 1}</a></h3></div>`,
+        ).join("");
+      };
+    });
+    await page.getByRole("button", { name: "书城", exact: true }).click();
+    const grid = page.locator(".book-store:visible .online-store__grid");
+    await grid.getByRole("button", { name: /测试小说 1，/ }).waitFor();
+
+    for (const [width, height] of [[900, 620], [980, 620], [981, 620], [1280, 840]]) {
+      await page.setViewportSize({ width, height });
+      const rows = await grid.locator(".store-card").evaluateAll((cards) => {
+        const firstTop = cards[0].getBoundingClientRect().top;
+        return cards.filter((card) => card.getBoundingClientRect().top === firstTop).map((card) =>
+          card.querySelector(".online-book-card__body strong").getBoundingClientRect().bottom,
+        );
+      });
+      assert.ok(rows.length >= 4, `Expected at least four books in the first row at ${width}px`);
+      assert.ok(rows.every((bottom) => bottom <= height), `Expected visible titles at ${width}×${height}`);
+    }
+
+    const search = page.getByRole("textbox", { name: "搜索所有书源" });
+    const before = await search.boundingBox();
+    const scrollTop = await page.locator(".online-store").evaluate((store) => {
+      store.scrollTop = 500;
+      return store.scrollTop;
+    });
+    assert.ok(scrollTop > 0);
+    assert.equal((await search.boundingBox()).y, before.y);
+    await search.fill("Wenku Fixture");
+    await search.press("Enter");
+    await page.getByRole("heading", { name: "“Wenku Fixture”的搜索结果" }).waitFor();
+    assert.equal(await page.locator(".online-store").evaluate((store) => store.scrollTop), 0);
   }, { mode: "online" });
 });
 

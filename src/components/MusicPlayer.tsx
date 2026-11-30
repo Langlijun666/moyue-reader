@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { formatBytes } from "../lib/format";
 import { Icon, type IconName } from "./Icons";
+import { Modal } from "./Modal";
 
 type PlayMode = "sequential" | "loop" | "single" | "shuffle";
 
@@ -123,24 +124,6 @@ export function MusicPlayer({ open, onOpen, onClose }: MusicPlayerProps) {
       // Playback mode is optional.
     }
   }, [playMode]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      if (!target?.closest(".music-panel")) {
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose]);
 
   const playIndex = (index: number) => {
     const track = tracks[index];
@@ -294,9 +277,7 @@ export function MusicPlayer({ open, onOpen, onClose }: MusicPlayerProps) {
       />
 
       {open ? (
-        <>
-          <div className="music-backdrop" onClick={onClose} />
-          <section className="music-panel" role="dialog" aria-label="音乐">
+        <Modal open onClose={onClose} ariaLabel="音乐" layerClassName="music-backdrop" className="music-panel">
             <header className="music-panel__header">
               <div>
                 <span className="eyebrow">LISTENING</span>
@@ -445,8 +426,7 @@ export function MusicPlayer({ open, onOpen, onClose }: MusicPlayerProps) {
                 </div>
               </div>
             ) : null}
-          </section>
-        </>
+        </Modal>
       ) : null}
 
       {!open && current ? (

@@ -43,14 +43,14 @@ type SearchResult =
   | { state: "done"; entries: StoreEntry[] }
   | { state: "failed" };
 
-export function StoreSearch({ onSelect, shelf }: StoreEntriesProps) {
-  const [query, setQuery] = useState("");
+type SearchResults = Partial<Record<StoreSource, SearchResult>>;
+
+export function useStoreSearch() {
   const [term, setTerm] = useState("");
-  const [results, setResults] = useState<Partial<Record<StoreSource, SearchResult>>>({});
+  const [results, setResults] = useState<SearchResults>({});
   const request = useRef(0);
 
   const search = async (source: StoreSource, keyword: string, generation: number) => {
-    setResults((previous) => ({ ...previous, [source]: { state: "loading" } }));
     let result: SearchResult;
     try {
       const books = await searchStoreSource(source, keyword);
@@ -61,33 +61,40 @@ export function StoreSearch({ onSelect, shelf }: StoreEntriesProps) {
     if (request.current === generation) setResults((previous) => ({ ...previous, [source]: result }));
   };
 
+  const submit = (keyword: string) => {
+    const generation = ++request.current;
+    setTerm(keyword);
+    setResults({});
+    for (const { id } of STORE_SOURCES) void search(id, keyword, generation);
+  };
+
+  const retry = (source: StoreSource) => {
+    setResults((previous) => ({ ...previous, [source]: { state: "loading" } }));
+    void search(source, term, request.current);
+  };
+
+  return { term, results, submit, retry };
+}
+
+export function StoreSearchResults({ term, results, onRetry, onSelect, shelf }: StoreEntriesProps & {
+  term: string;
+  results: SearchResults;
+  onRetry: (source: StoreSource) => void;
+}) {
   return (
     <div className="store-catalog">
-      <h2>跨书源搜索</h2>
-      <form className="online-store__search" onSubmit={(event) => {
-        event.preventDefault();
-        const keyword = query.trim();
-        if (!keyword) return;
-        const generation = ++request.current;
-        setTerm(keyword);
-        for (const { id } of STORE_SOURCES) void search(id, keyword, generation);
-      }}>
-        <input aria-label="搜索所有书源" placeholder="输入书名或作者" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <button className="button button--primary" disabled={!query.trim()}>
-          <Icon name="search" size={15} />搜索
-        </button>
-      </form>
-      {term ? STORE_SOURCES.map(({ id, label }) => {
+      <h2>“{term}”的搜索结果</h2>
+      {STORE_SOURCES.map(({ id, label }) => {
         const result = results[id];
         return (
           <section key={id} className="store-search-group" aria-label={label}>
             <h3>{label}</h3>
             {id === "online" ? <p>此来源需要完整书名。</p> : null}
-            {result?.state === "loading" ? <p role="status">正在搜索…</p> : null}
+            {!result || result.state === "loading" ? <p role="status">正在搜索…</p> : null}
             {result?.state === "failed" ? (
               <div className="store-search-group__error" role="status">
                 <span>此来源暂时无法搜索。</span>
-                <button className="text-button" onClick={() => void search(id, term, request.current)}>重试此来源</button>
+                <button className="text-button" onClick={() => onRetry(id)}>重试此来源</button>
               </div>
             ) : null}
             {result?.state === "done" && (result.entries.length
@@ -95,7 +102,7 @@ export function StoreSearch({ onSelect, shelf }: StoreEntriesProps) {
               : <p>没有找到匹配的书。</p>)}
           </section>
         );
-      }) : null}
+      })}
     </div>
   );
 }

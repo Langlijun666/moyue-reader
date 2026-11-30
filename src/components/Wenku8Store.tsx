@@ -99,15 +99,9 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
 
   return (
     <div className="book-store wenku8-store">
-      <div className="store-hero">
-        <span className="eyebrow">WENKU8 · 轻小说文库</span>
-        <h2>
-          轻小说，
-          <br />
-          也放进书架。
-        </h2>
+      <div className="store-source-search">
         <form
-          className="online-store__search store-search"
+          className="online-store__search"
           onSubmit={(event) => {
             event.preventDefault();
             void runSearch(term);
@@ -115,17 +109,17 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
         >
           <input
             value={term}
-            placeholder="搜索书名或作者"
+            placeholder="仅搜轻小说文库 · 书名或作者"
             aria-label="搜索轻小说文库"
             onChange={(event) => setTerm(event.target.value)}
           />
-          <button className="button button--primary" type="submit" disabled={loading}>
+          <button className="button button--ghost" type="submit" disabled={loading || !term.trim()} aria-label="搜索轻小说文库">
             <Icon name="search" size={16} />
             {mode === "search" && loading ? "正在搜索…" : "搜索"}
           </button>
         </form>
-        <p className="store-hero__note">
-          目录与 EPUB 由第三方 Wenku8 OPDS 服务提供，仅供个人阅读；版权受限的书目可能无法生成文件。
+        <p>
+          书目和 EPUB 由 Wenku8 OPDS 提供，部分书目可能无法下载。
         </p>
       </div>
 

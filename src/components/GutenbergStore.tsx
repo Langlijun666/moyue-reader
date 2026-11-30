@@ -18,7 +18,6 @@ export function GutenbergStore({ onSelect, onRead, readLabel }: GutenbergStorePr
   const search = useCallback(async (value: string) => {
     const term = value.trim() || "adventure";
     const searchId = ++request.current;
-    setQuery(term);
     setBusy(true);
     setError(null);
     try {
@@ -41,9 +40,7 @@ export function GutenbergStore({ onSelect, onRead, readLabel }: GutenbergStorePr
 
   return (
     <>
-      <div className="online-store__hero">
-        <span className="eyebrow">PUBLIC DOMAIN</span>
-        <h2>从公版书里，<br />挑一本开始。</h2>
+      <div className="store-source-search">
         <form className="online-store__search" onSubmit={(event) => {
           event.preventDefault();
           void search(query);
@@ -51,12 +48,14 @@ export function GutenbergStore({ onSelect, onRead, readLabel }: GutenbergStorePr
           <input
             aria-label="搜索公版书"
             value={query}
-            placeholder="搜索作者、书名，例如 Alice、Shakespeare"
+            placeholder="仅搜公版书 · 书名或作者"
             onChange={(event) => setQuery(event.target.value)}
           />
-          <button className="button button--primary" disabled={busy}>{busy ? "正在找书…" : "搜索"}</button>
+          <button className="button button--ghost" type="submit" disabled={busy || !query.trim()} aria-label="搜索公版书">
+            {busy ? "正在找书…" : "搜索"}
+          </button>
         </form>
-        <p>来源：Project Gutenberg · 公版书免费阅读，请保留来源信息。</p>
+        <p>Project Gutenberg 公版书，下载后可离线阅读。</p>
       </div>
       {error ? (
         <div className="store-error" role="status">
