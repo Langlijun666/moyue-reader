@@ -379,35 +379,228 @@ test("a PDF spread keeps its unfinished second canvas hidden", async () => {
   });
 });
 
+const turnChapters = ["第一章 起步", "第二章 路口", "第三章 溪边", "第四章 归途", "第五章 灯火"];
+
+async function openTurnBook(page, pageEffect, paragraphs = [], readingMode = "paginated") {
+  await page.addInitScript((settings) => localStorage.setItem("moyue.settings.v1", JSON.stringify(settings)),
+    { readingMode, pageEffect, columns: 1 });
+  await page.goto(origin);
+  const book = turnChapters.map((chapter, i) => `${chapter}\n\n${paragraphs[i] ?? "这一章只有一段短文。"}`).join("\n\n");
+  await page.locator('input[type=file][multiple]').setInputFiles({
+    name: "翻页测试.txt", mimeType: "text/plain", buffer: Buffer.from(book),
+  });
+  const chapter = page.locator(".reader__chapter-label");
+  await chapter.filter({ hasText: turnChapters[0] }).waitFor();
+  return chapter;
+}
+
 test("rapid desktop page turns remain ordered with motion disabled", { timeout: 35_000 }, async () => {
-  for (const [effect, reducedMotion] of [["none", "no-preference"], ["sweep", "reduce"]]) {
+  for (const [effect, reducedMotion] of [["none", "no-preference"], ["sweep", "reduce"], ["curl", "reduce"], ["slide", "reduce"]]) {
     await withPage(async (page) => {
-      await page.addInitScript((pageEffect) => localStorage.setItem("moyue.settings.v1", JSON.stringify({
-        readingMode: "paginated", pageEffect, columns: 1,
-      })), effect);
-      await page.goto(origin);
-      const chapters = ["第一章 起步", "第二章 路口", "第三章 溪边", "第四章 归途"];
-      const book = chapters.map((chapter) => `${chapter}\n\n这一章只有一段短文。`).join("\n\n");
-      await page.locator('input[type=file][multiple]').setInputFiles({
-        name: "翻页测试.txt", mimeType: "text/plain", buffer: Buffer.from(book),
-      });
-      const chapter = page.locator(".reader__chapter-label");
-      await chapter.filter({ hasText: chapters[0] }).waitFor();
+      const chapter = await openTurnBook(page, effect);
       await page.evaluate(() => {
         window.pageFlipCount = 0;
+        const viewport = document.querySelector(".reader__viewport");
+        const animate = viewport.animate.bind(viewport);
+        viewport.animate = (...args) => { window.pageFlipCount++; return animate(...args); };
+        if (document.startViewTransition) {
+          const transition = document.startViewTransition.bind(document);
+          document.startViewTransition = (...args) => { window.pageFlipCount++; return transition(...args); };
+        }
         new MutationObserver((records) => {
           for (const record of records) for (const node of record.addedNodes) {
             if (node instanceof Element && node.matches(".page-flip")) window.pageFlipCount += 1;
           }
-        }).observe(document.querySelector(".reader__stage"), { childList: true });
-        for (let press = 0; press < 2; press += 1) window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+        }).observe(document.querySelector(".reader__stage"), { childList: true, subtree: true });
+        // The first two turns reach the start of the book before three advances.
+        for (const key of ["ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowRight"]) {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+        }
       });
-      await chapter.filter({ hasText: chapters[2] }).waitFor();
+      await chapter.filter({ hasText: turnChapters[3] }).waitFor();
       await page.locator(".reader__viewport").dispatchEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
-      await chapter.filter({ hasText: chapters[3] }).waitFor();
+      await chapter.filter({ hasText: turnChapters[4] }).waitFor();
+      await page.evaluate(() => {
+        for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft"]) {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+        }
+      });
+      await chapter.filter({ hasText: turnChapters[3] }).waitFor();
       assert.equal(await page.evaluate(() => window.pageFlipCount), 0);
-    }, { context: { reducedMotion } });
+    }, { mode: effect === "curl" ? "online" : "local", context: { reducedMotion } });
   }
+});
+
+async function pauseTurnAnimations(page) {
+  await page.evaluate(() => {
+    const viewport = document.querySelector(".reader__viewport");
+    const animate = Element.prototype.animate;
+    window.turnAnimations = [];
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if (viewport.contains(this)) {
+        animation.pause();
+        animation.currentTime = 0;
+        window.turnAnimations.push(animation);
+      }
+      return animation;
+    };
+  });
+}
+
+test("an active slide, fade or zoom never holds back the next page", { timeout: 35_000 }, async () => {
+  for (const effect of ["slide", "fade", "zoom"]) {
+    await withPage(async (page) => {
+      const chapter = await openTurnBook(page, effect);
+      await pauseTurnAnimations(page);
+      await page.keyboard.press("ArrowRight");
+      await chapter.filter({ hasText: turnChapters[1] }).waitFor();
+      await page.waitForFunction(() => window.turnAnimations.length === 1);
+      await page.keyboard.press("ArrowRight");
+      await chapter.filter({ hasText: turnChapters[2] }).waitFor();
+      await page.waitForFunction(() => window.turnAnimations[0].playState === "idle");
+    }, { mode: effect === "zoom" ? "online" : "local" });
+  }
+});
+
+test("a zoomed page saves the same EPUB anchor as an instant turn deep inside a chapter", { timeout: 35_000 }, async () => {
+  const text = Array.from({ length: 160 }, (_, i) =>
+    `第${i + 1}个路标。风从两侧的田野吹来，我们沿着溪边慢慢走。远处的房子越来越近，屋子的门窗都敞开着。`).join("\n\n");
+  const positions = {};
+  for (const effect of ["none", "zoom"]) {
+    await withPage(async (page) => {
+      const chapter = await openTurnBook(page, effect, [text]);
+      if (effect === "zoom") await pauseTurnAnimations(page);
+      const saved = await page.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))[0]?.cfi);
+      const anchors = [await saved.jsonValue()];
+      for (let turn = 1; turn <= 8; turn++) {
+        const left = await page.locator(".reader__viewport .epub-container").evaluate((node) => node.scrollLeft);
+        await page.keyboard.press("ArrowRight");
+        if (effect === "zoom") await page.waitForFunction((count) => window.turnAnimations.length >= count, turn);
+        await page.waitForFunction((previous) => document.querySelector(".reader__viewport .epub-container").scrollLeft > previous, left);
+        // epub.js measures again on the rendering frames following the scroll.
+        anchors.push(await page.evaluate(async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+          return Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1")))[0].cfi;
+        }));
+      }
+      assert.ok((await chapter.textContent()).includes(turnChapters[0]));
+      positions[effect] = anchors;
+    });
+  }
+  assert.equal(new Set(positions.none).size, 9);
+  assert.deepEqual(positions.zoom, positions.none);
+});
+
+test("the light sweep reverses direction and leaves the text stationary", async () => {
+  await withPage(async (page) => {
+    const chapter = await openTurnBook(page, "sweep");
+    await page.evaluate(() => {
+      const viewport = document.querySelector(".reader__viewport");
+      const animate = viewport.animate.bind(viewport);
+      window.sweeps = [];
+      viewport.animate = (...args) => {
+        const animation = animate(...args);
+        window.sweeps.push(animation);
+        return animation;
+      };
+    });
+    for (const [i, key] of ["ArrowRight", "ArrowLeft"].entries()) {
+      await page.keyboard.press(key);
+      await chapter.filter({ hasText: turnChapters[1 - i] }).waitFor();
+      await page.waitForFunction((count) => window.sweeps.length === count, i + 1);
+    }
+    const effects = await page.evaluate(() => window.sweeps.map(({ effect }) => ({
+      pseudo: effect.pseudoElement, from: effect.getKeyframes()[0].transform,
+    })));
+    assert.deepEqual(effects, [
+      { pseudo: "::after", from: "translateX(60%)" },
+      { pseudo: "::after", from: "translateX(-60%)" },
+    ]);
+  });
+});
+
+test("scroll reading keeps fine wheel motion and Page Up retraces Page Down", async () => {
+  await withPage(async (page) => {
+    const longChapter = Array.from({ length: 85 }, (_, i) => `第${i + 1}排，在纸上留一行字。`).join("\n\n");
+    await openTurnBook(page, "none", [longChapter], "scroll");
+    const scroller = page.locator(".reader__viewport .epub-container");
+    await page.waitForFunction(() => {
+      const node = document.querySelector(".reader__viewport .epub-container");
+      return node && node.scrollHeight > node.clientHeight * 2;
+    });
+    const [before, afterWheel] = await scroller.evaluate((node) => {
+      const before = node.scrollTop;
+      for (let i = 0; i < 8; i++) {
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: 0.5, bubbles: true, cancelable: true }));
+      }
+      return [before, node.scrollTop];
+    });
+    assert.equal(afterWheel - before, 4);
+    await page.keyboard.press("PageDown");
+    const [afterPageDown, height] = await scroller.evaluate((node) => [node.scrollTop, node.clientHeight]);
+    assert.ok(Math.abs(afterPageDown - afterWheel - height * 0.85) <= 1);
+    await page.keyboard.press("PageUp");
+    assert.ok(Math.abs(await scroller.evaluate((node) => node.scrollTop) - afterWheel) <= 1);
+  });
+});
+
+test("the paper turn captures actual EPUB ink and returns to the same page inside a chapter", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    const longChapter = Array.from({ length: 45 }, (_, i) => `路标${i + 1}。风从两侧的田野吹来，我们沿着溪边慢慢走。`).join("\n\n");
+    const chapter = await openTurnBook(page, "curl", [undefined, longChapter]);
+    // Hold the outgoing face flat so its pixels can be compared after the old iframe is gone.
+    const styles = await page.addStyleTag({ content: `
+      :root[data-turn-playing]::view-transition-image-pair(reader-page) { animation-play-state: paused !important; }
+    ` });
+    const clip = await page.evaluate(() => {
+      const frame = document.querySelector(".reader__viewport iframe");
+      const doc = frame.contentDocument;
+      const stamp = doc.createElement("div");
+      stamp.style.cssText = "position:fixed;top:60px;left:80px;width:20px;height:20px;background:#c4285a;z-index:1000";
+      doc.body.append(stamp);
+      const local = stamp.getBoundingClientRect();
+      const outer = frame.getBoundingClientRect();
+      return { x: Math.round(outer.left + local.left + 8), y: Math.round(outer.top + local.top + 8), width: 4, height: 4 };
+    });
+    const ink = await page.screenshot({ clip });
+    await page.evaluate(() => {
+      const start = document.startViewTransition.bind(document);
+      document.startViewTransition = (...args) => {
+        window.paperTurn = start(...args);
+        return window.paperTurn;
+      };
+    });
+    await page.keyboard.press("ArrowRight");
+    await chapter.filter({ hasText: turnChapters[1] }).waitFor();
+    await page.evaluate(() => window.paperTurn.ready);
+    assert.deepEqual(await page.screenshot({ clip }), ink, "the compositor retained the outgoing iframe pixels");
+    await styles.evaluate((node) => node.remove());
+    await page.evaluate(() => window.paperTurn.finished);
+    assert.notDeepEqual(await page.screenshot({ clip }), ink);
+    assert.equal(await page.locator("[data-reader-turn], [data-turn-playing], [data-capture-page]").count(), 0);
+
+    const scroller = page.locator(".reader__viewport .epub-container");
+    assert.equal(await scroller.evaluate((node) => node.scrollLeft), 0);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector(".reader__viewport .epub-container").scrollLeft > 0);
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelector(".reader__viewport .epub-container").scrollLeft === 0);
+    assert.ok((await chapter.textContent()).includes(turnChapters[1]));
+    await page.keyboard.press("ArrowLeft");
+    await chapter.filter({ hasText: turnChapters[0] }).waitFor();
+  });
+});
+
+test("paper turns still navigate in a browser without page snapshots", async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(() => Object.defineProperty(document, "startViewTransition", { value: undefined }));
+    const chapter = await openTurnBook(page, "curl");
+    await page.keyboard.press("ArrowRight");
+    await chapter.filter({ hasText: turnChapters[1] }).waitFor();
+    await page.keyboard.press("ArrowLeft");
+    await chapter.filter({ hasText: turnChapters[0] }).waitFor();
+  });
 });
 
 test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layout", { timeout: 45_000 }, async () => {

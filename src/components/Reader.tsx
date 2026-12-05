@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EpubCFI } from "epubjs";
 import type { BookMeta, Progress, ReaderSettings, SearchResult, TocEntry } from "../types";
 import { percentLabel } from "../lib/format";
@@ -32,7 +32,9 @@ import { SelectionToolbar } from "./SelectionToolbar";
 import { SettingsPanel } from "./SettingsPanel";
 import { TocPanel } from "./TocPanel";
 import { IS_ANDROID } from "../lib/platform";
+import { createPageWheelGesture, wheelPixels } from "../lib/pageWheel";
 import { prefersReducedMotion, usePanelPresence } from "../lib/motion";
+import { animateArrival, capturePageCurl, type PageDirection, type PageMotion } from "../lib/pageMotion";
 import { TtsPlayer, type TtsChapter } from "./TtsPlayer";
 import { ReaderToolsPanel } from "./ReaderToolsPanel";
 import { ReaderAction, ReaderNavigation } from "./ReaderNavigation";
@@ -47,16 +49,7 @@ interface SelectionDraft {
 }
 
 type ToolsTab = "search" | "bookmarks" | "highlights";
-type PageTurn = { queued: "prev" | "next" | null };
-
-const PAGE_EFFECT_MS: Record<ReaderSettings["pageEffect"], number> = {
-  sweep: 210,
-  curl: 430,
-  slide: 210,
-  fade: 160,
-  zoom: 210,
-  none: 0,
-};
+type PageTurn = { queued: PageDirection[]; fast: boolean };
 
 interface ReaderProps {
   meta: BookMeta;
@@ -175,18 +168,33 @@ export function Reader({
   const [chromeHidden, setChromeHidden] = useState(IS_ANDROID);
   const [showTapHint, setShowTapHint] = useState(IS_ANDROID);
   const chromeHiddenRef = useRef(chromeHidden);
-  const [flip, setFlip] = useState<"prev" | "next" | null>(null);
-  const [flipNonce, setFlipNonce] = useState(0);
-  const flipTimerRef = useRef<number | null>(null);
+  const motionRef = useRef<PageMotion | undefined>(undefined);
+  const lastTurnInput = useRef(-Infinity);
   const pageTurnRef = useRef<PageTurn | null>(null);
   const turnPageRef = useRef<(direction: "prev" | "next") => void>(() => {});
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   const panelOpenRef = useRef(false);
-  const wheelLockRef = useRef(0);
   const tocPanel = usePanelPresence(tocOpen);
   const settingsPanel = usePanelPresence(settingsOpen);
   const toolsPanel = usePanelPresence(toolsOpen);
   const suppressClickUntilRef = useRef(0);
+  const stopPageMotion = useCallback(() => {
+    const motion = motionRef.current;
+    motionRef.current = undefined;
+    motion?.cancel();
+    return Boolean(motion);
+  }, []);
+  const interruptPageTurns = useCallback(() => {
+    pageTurnRef.current = null;
+    lastTurnInput.current = -Infinity;
+    stopPageMotion();
+  }, [stopPageMotion]);
+  const trackMotion = useCallback((motion: PageMotion) => {
+    motionRef.current = motion;
+    void motion.finished.then(() => {
+      if (motionRef.current === motion) motionRef.current = undefined;
+    });
+  }, []);
   useEffect(() => {
     chromeHiddenRef.current = chromeHidden;
   }, [chromeHidden]);
@@ -469,12 +477,11 @@ export function Reader({
   }, [toc]);
 
   useEffect(() => {
-    panelOpenRef.current = tocOpen || settingsOpen || ttsOpen || toolsOpen;
+    panelOpenRef.current = tocOpen || settingsOpen || ttsOpen || toolsOpen || moreOpen;
     if (panelOpenRef.current) {
-      if (pageTurnRef.current) pageTurnRef.current.queued = null;
-      setFlip(null);
+      interruptPageTurns();
     }
-  }, [tocOpen, settingsOpen, ttsOpen, toolsOpen]);
+  }, [tocOpen, settingsOpen, ttsOpen, toolsOpen, moreOpen, interruptPageTurns]);
 
   useEffect(() => {
     if (!IS_ANDROID) return;
@@ -544,13 +551,7 @@ export function Reader({
     setChapterNumber(null);
     setToc([]);
     tocRef.current = [];
-    if (flipTimerRef.current !== null) {
-      window.clearTimeout(flipTimerRef.current);
-      flipTimerRef.current = null;
-    }
-    pageTurnRef.current = null;
-    wheelLockRef.current = 0;
-    setFlip(null);
+    interruptPageTurns();
 
     // epub.js mutates its input while unpacking; keep the stored copy clean.
     // TXT books are converted to a small in-memory EPUB so the same reader,
@@ -614,31 +615,43 @@ export function Reader({
         applyReaderTheme(rendition, settingsRef.current, customFontUrlRef.current);
 
         const wheelDocs = new WeakSet<Document>();
+        const pageWheel = createPageWheelGesture();
+        let lastAndroidWheel = -Infinity;
+        let scrollFraction = 0;
         const onWheel = (event: WheelEvent) => {
           if (panelOpenRef.current || event.ctrlKey || event.metaKey) return;
-          const multiplier =
-            event.deltaMode === WheelEvent.DOM_DELTA_LINE
-              ? 16
-              : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-                ? 100
-                : 1;
-          const delta = event.deltaY * multiplier;
           if (settingsRef.current.readingMode === "scroll") {
-            if (Math.abs(delta) < 18) return;
             const scroller = viewer.querySelector<HTMLElement>(".epub-container") ?? viewer;
+            const pageHeight = IS_ANDROID ? 100 : scroller.clientHeight;
+            const delta = wheelPixels(event.deltaY, event.deltaMode, pageHeight);
+            if (!delta || (IS_ANDROID && Math.abs(delta) < 18)) return;
             event.preventDefault();
-            scroller.scrollTop += delta;
+            if (IS_ANDROID) {
+              scroller.scrollTop += delta;
+            } else {
+              const pixels = scrollFraction + delta;
+              const whole = Math.trunc(pixels);
+              scrollFraction = pixels - whole;
+              if (whole) scroller.scrollTop += whole;
+            }
             return;
           }
 
-          const now = Date.now();
-          const gap = now - wheelLockRef.current;
-          if (!IS_ANDROID && (gap < 130 || Math.abs(delta) >= 18)) wheelLockRef.current = now;
-          if (Math.abs(delta) < 18) return;
+          if (IS_ANDROID) {
+            const delta = wheelPixels(event.deltaY, event.deltaMode, 100);
+            if (Math.abs(delta) < 18) return;
+            event.preventDefault();
+            const now = performance.now();
+            if (now - lastAndroidWheel < 520) return;
+            lastAndroidWheel = now;
+            turnPageRef.current(delta > 0 ? "next" : "prev");
+            return;
+          }
+
+          if (!event.deltaX && !event.deltaY) return;
           event.preventDefault();
-          if (gap < (IS_ANDROID ? 520 : 130)) return;
-          wheelLockRef.current = now;
-          turnPageRef.current(delta > 0 ? "next" : "prev");
+          const direction = pageWheel(event, performance.now());
+          if (direction) turnPageRef.current(direction);
         };
 
         rendition.hooks.content.register((contents: any) => {
@@ -1043,6 +1056,7 @@ export function Reader({
 
     return () => {
       saveVisibleLocation?.();
+      interruptPageTurns();
       if (saveVisibleLocation) window.removeEventListener("pagehide", saveVisibleLocation);
       flushReadingLocation.current = () => {};
       disposed = true;
@@ -1073,58 +1087,82 @@ export function Reader({
     applyReaderTheme(rendition, settings, customFontUrlRef.current);
   }, [settings]);
 
-  const turnPage = useCallback(async (direction: "prev" | "next") => {
+  const turnPage = useCallback(async (direction: PageDirection, repeat = false) => {
+    const viewer = viewerRef.current;
     const rendition = renditionRef.current;
-    if (!rendition || panelOpenRef.current) return;
-    if (pageTurnRef.current) {
-      pageTurnRef.current.queued = direction;
+    if (!viewer || !rendition || panelOpenRef.current) return;
+    const interrupted = stopPageMotion();
+    const now = performance.now();
+    const quickPaperTurn = settingsRef.current.pageEffect === "curl"
+      && (interrupted || now - lastTurnInput.current < 380);
+    lastTurnInput.current = now;
+    const pending = pageTurnRef.current;
+    if (pending) {
+      pending.fast = true;
+      // Preserve individual clicks and presses, without building a backlog on key hold.
+      if (!repeat || !pending.queued.length) pending.queued.push(direction);
       return;
     }
-    const turn: PageTurn = { queued: null };
+
+    const turn: PageTurn = { queued: [direction], fast: quickPaperTurn || repeat };
     pageTurnRef.current = turn;
+    const isCurrent = () => pageTurnRef.current === turn && renditionRef.current === rendition;
     collapseChrome();
     setSelection(null);
     try {
-      const before = rendition.currentLocation?.()?.start?.cfi;
-      try {
-        if (direction === "prev") await rendition.prev();
-        else await rendition.next();
-      } catch {
-        // Try the adjacent chapter if the current layout could not turn a page.
-      }
-      if (pageTurnRef.current !== turn || renditionRef.current !== rendition) return;
-      const after = rendition.currentLocation?.()?.start?.cfi;
-      if (!after || after === before) {
-        if (direction === "next") await goToNextChapterRef.current();
-        else await goToPrevChapterRef.current();
-      }
-      if (pageTurnRef.current !== turn || renditionRef.current !== rendition) return;
-      const arrived = rendition.currentLocation?.()?.start?.cfi;
-      if (!arrived || arrived === before) return;
-      if (direction === "next") recordReading(meta.id, meta.title, 0, 1);
+      while (turn.queued.length && isCurrent()) {
+        const step = turn.queued.shift()!;
+        const before = rendition.currentLocation?.();
+        if (step === "next" ? before?.atEnd : before?.atStart) continue;
 
-      const duration = PAGE_EFFECT_MS[settingsRef.current.pageEffect];
-      if (flipTimerRef.current !== null) window.clearTimeout(flipTimerRef.current);
-      if (!duration || prefersReducedMotion() || panelOpenRef.current) {
-        flipTimerRef.current = null;
-        setFlip(null);
-      } else {
-        setFlip(direction);
-        setFlipNonce((value) => value + 1);
-        flipTimerRef.current = window.setTimeout(() => {
-          flipTimerRef.current = null;
-          setFlip(null);
-        }, duration);
+        const settings = settingsRef.current;
+        const effect = turn.fast || prefersReducedMotion() ? "none" : settings.pageEffect;
+        const rtl = rendition.settings?.direction === "rtl";
+        const visualDirection = rtl ? (step === "next" ? "prev" : "next") : step;
+        const curl = effect === "curl"
+          ? capturePageCurl(viewer, visualDirection, readerPalette(settings).background)
+          : undefined;
+        let captured = false;
+        if (curl) {
+          trackMotion(curl);
+          captured = await curl.ready;
+          if (!isCurrent()) return;
+        }
+
+        try {
+          if (step === "next") await rendition.next();
+          else await rendition.prev();
+        } catch {
+          // Try the adjacent chapter if the current layout could not turn a page.
+        }
+        if (!isCurrent()) return;
+        let arrived = rendition.currentLocation?.()?.start?.cfi;
+        if (!arrived || arrived === before?.start?.cfi) {
+          if (step === "next") await goToNextChapterRef.current();
+          else await goToPrevChapterRef.current();
+          if (!isCurrent()) return;
+          arrived = rendition.currentLocation?.()?.start?.cfi;
+        }
+        if (!arrived || arrived === before?.start?.cfi) {
+          curl?.cancel();
+          continue;
+        }
+        if (step === "next") recordReading(meta.id, meta.title, 0, 1);
+        if (effect === "none" || turn.fast || prefersReducedMotion()) {
+          curl?.cancel();
+        } else if (captured && curl) {
+          curl.play();
+        } else {
+          const motion = animateArrival(viewer, effect, visualDirection);
+          if (motion) trackMotion(motion);
+        }
       }
     } catch {
-      // The rendition may have closed while navigation was in progress.
+      if (isCurrent()) stopPageMotion();
     } finally {
-      if (pageTurnRef.current === turn) {
-        pageTurnRef.current = null;
-        if (turn.queued) turnPageRef.current(turn.queued);
-      }
+      if (isCurrent()) pageTurnRef.current = null;
     }
-  }, [collapseChrome, meta.id, meta.title]);
+  }, [collapseChrome, meta.id, meta.title, stopPageMotion, trackMotion]);
 
   useEffect(() => {
     turnPageRef.current = turnPage;
@@ -1285,13 +1323,11 @@ export function Reader({
   }, [clearTtsHighlight]);
 
   useEffect(() => {
-    return () => {
-      pageTurnRef.current = null;
-      if (flipTimerRef.current !== null) {
-        window.clearTimeout(flipTimerRef.current);
-      }
-    };
-  }, []);
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => { if (preference.matches) stopPageMotion(); };
+    preference.addEventListener("change", onChange);
+    return () => preference.removeEventListener("change", onChange);
+  }, [stopPageMotion]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
@@ -1320,7 +1356,7 @@ export function Reader({
       }
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
       if (event.key === " " && target?.closest?.("button, a")) return;
-      if (!ready || tocOpen || settingsOpen || ttsOpen || toolsOpen) return;
+      if (!ready || tocOpen || settingsOpen || ttsOpen || toolsOpen || moreOpen) return;
 
       if (settings.readingMode === "scroll") {
         const scroller = viewerRef.current?.querySelector<HTMLElement>(".epub-container") ?? viewerRef.current;
@@ -1329,21 +1365,22 @@ export function Reader({
         const isUp = ["ArrowUp", "PageUp"].includes(event.key);
         if (!isDown && !isUp) return;
         event.preventDefault();
-        const amount = event.key === "PageDown" || event.key === " " ? scroller.clientHeight * 0.85 : 90;
+        const pageStep = event.key === "PageDown" || event.key === " " || (!IS_ANDROID && event.key === "PageUp");
+        const amount = pageStep ? scroller.clientHeight * 0.85 : 90;
         scroller.scrollTop += isDown ? amount : -amount;
         return;
       }
 
       if (event.key === "ArrowLeft" || event.key === "PageUp") {
         event.preventDefault();
-        void turnPage("prev");
+        void turnPage("prev", event.repeat);
       }
       if (event.key === "ArrowRight" || event.key === "PageDown" || event.key === " ") {
         event.preventDefault();
-        void turnPage("next");
+        void turnPage("next", event.repeat);
       }
     },
-    [onQuickOpenShortcut, ready, tocOpen, settingsOpen, ttsOpen, toolsOpen, selection, settings.readingMode, turnPage],
+    [onQuickOpenShortcut, ready, tocOpen, settingsOpen, ttsOpen, toolsOpen, moreOpen, selection, settings.readingMode, turnPage],
   );
 
   useEffect(() => {
@@ -1420,6 +1457,7 @@ export function Reader({
   }, [goToNextChapter, goToPrevChapter]);
 
   const seek = (value: number) => {
+    interruptPageTurns();
     const book = bookRef.current;
     const rendition = renditionRef.current;
     if (!book || !rendition) return;
@@ -1834,7 +1872,7 @@ export function Reader({
         const target = event.target as HTMLElement;
         if (
           target.closest(
-            "button, input, textarea, a, .drawer, .drawer-backdrop, .selection-toolbar, .page-flip, .reader__loading, .reader__error",
+            "button, input, textarea, a, .drawer, .drawer-backdrop, .selection-toolbar, .reader__loading, .reader__error",
           )
         ) {
           return;
@@ -1953,19 +1991,8 @@ export function Reader({
         </div>
       ) : null}
 
-      <div
-        className={`reader__stage page-effect-${settings.pageEffect} ${flip ? `is-turning is-turning--${flip}` : ""}`}
-        style={{ "--page-turn-duration": `${PAGE_EFFECT_MS[settings.pageEffect]}ms` } as CSSProperties}
-      >
+      <div className="reader__stage">
         <div ref={viewerRef} className="reader__viewport" />
-
-        {flip ? (
-          <div
-            key={`${flip}-${flipNonce}`}
-            className={`page-flip page-flip--${flip} page-flip--effect-${settings.pageEffect}`}
-            aria-hidden="true"
-          />
-        ) : null}
 
         {!ready && !error ? (
           <div className="reader__loading">
@@ -2094,7 +2121,7 @@ export function Reader({
           ) : null}
           <button
             className="page-button page-button--chapter"
-            onClick={() => void goToPrevChapter()}
+            onClick={() => { interruptPageTurns(); void goToPrevChapter(); }}
             aria-label="上一章"
             title="上一章"
             disabled={!hasPrevChapter}
@@ -2104,7 +2131,7 @@ export function Reader({
           </button>
           <button
             className="page-button page-button--chapter"
-            onClick={() => void goToNextChapter()}
+            onClick={() => { interruptPageTurns(); void goToNextChapter(); }}
             aria-label="下一章"
             title="下一章"
             disabled={!hasNextChapter}

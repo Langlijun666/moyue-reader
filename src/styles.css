@@ -1739,6 +1739,7 @@ input:focus-visible,
 }
 
 .reader__viewport {
+  position: relative;
   width: 100%;
   height: 100%;
   max-width: 940px;
@@ -1770,94 +1771,92 @@ input:focus-visible,
   scrollbar-color: color-mix(in srgb, var(--muted) 35%, transparent) transparent;
 }
 
-.reader__stage.page-effect-slide.is-turning--next .reader__viewport {
-  animation: page-slide-next var(--page-turn-duration) cubic-bezier(0.22, 0.8, 0.24, 1) both;
-}
-
-.reader__stage.page-effect-slide.is-turning--prev .reader__viewport {
-  animation: page-slide-prev var(--page-turn-duration) cubic-bezier(0.22, 0.8, 0.24, 1) both;
-}
-
-.reader__stage.page-effect-fade.is-turning--next .reader__viewport,
-.reader__stage.page-effect-fade.is-turning--prev .reader__viewport {
-  animation: page-fade var(--page-turn-duration) ease-out both;
-}
-
-.reader__stage.page-effect-zoom.is-turning--next .reader__viewport,
-.reader__stage.page-effect-zoom.is-turning--prev .reader__viewport {
-  animation: page-zoom var(--page-turn-duration) cubic-bezier(0.22, 0.8, 0.24, 1) both;
-}
-
-.page-flip {
+/* Ordinary turns animate the existing viewport. Only the paper curl takes a snapshot. */
+.reader__viewport::after {
+  content: "";
   position: absolute;
   inset: 0;
-  z-index: 15;
-  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(103deg, transparent 34%, var(--flip-shadow) 46%,
+    var(--flip-highlight) 51%, transparent 63%);
+}
+
+:root[data-reader-turn] { view-transition-name: none; }
+.reader__viewport[data-capture-page] { view-transition-name: reader-page; }
+:root[data-reader-turn]::view-transition { pointer-events: none; }
+
+@property --turn-edge {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 105%;
+}
+
+@property --turn-fold {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+
+@property --turn-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 90deg;
+}
+
+:root[data-reader-turn] {
+  --turn-corner: 70deg;
+  --turn-mid: 84deg;
+  --turn-flat: 89deg;
+  --turn-hinge: left center;
+  --turn-lift: -6deg;
+}
+
+:root[data-reader-turn="prev"] {
+  --turn-corner: 290deg;
+  --turn-mid: 276deg;
+  --turn-flat: 271deg;
+  --turn-hinge: right center;
+  --turn-lift: 6deg;
+}
+
+::view-transition-group(reader-page) {
+  animation: none;
+  overflow: clip;
   pointer-events: none;
 }
 
-.page-effect-slide .page-flip {
-  background: linear-gradient(
-    90deg,
-    rgba(0, 0, 0, 0.18) 0%,
-    transparent 16%,
-    transparent 100%
-  );
-  opacity: 1;
+/* The clipped ink stays on the outgoing sheet. The widening strip alongside
+   the crease shows the back of the paper and casts a shadow on the next page. */
+::view-transition-image-pair(reader-page) {
+  transform-origin: var(--turn-hinge);
+  background: linear-gradient(var(--turn-angle),
+    transparent var(--turn-edge),
+    color-mix(in srgb, var(--turn-paper) 70%, black) var(--turn-edge),
+    color-mix(in srgb, var(--turn-paper) 85%, white) calc(var(--turn-edge) + var(--turn-fold) * .32),
+    var(--turn-paper) calc(var(--turn-edge) + var(--turn-fold) * .78),
+    color-mix(in srgb, var(--turn-paper) 83%, black) calc(var(--turn-edge) + var(--turn-fold)),
+    rgb(24 16 10 / 25%) calc(var(--turn-edge) + var(--turn-fold) + 1px),
+    transparent calc(var(--turn-edge) + var(--turn-fold) * 1.55 + 1px));
+  animation: reader-paper-turn 365ms cubic-bezier(.4,.06,.23,1) both paused;
 }
 
-.page-effect-slide .page-flip::after {
-  display: none;
+::view-transition-old(reader-page) {
+  animation: none;
+  mix-blend-mode: normal;
+  background: var(--turn-paper);
+  mask-image: linear-gradient(var(--turn-angle), black calc(var(--turn-edge) - .5px),
+    transparent calc(var(--turn-edge) + .5px));
 }
 
-.page-effect-slide .page-flip--next {
-  animation: page-slide-overlay-next var(--page-turn-duration) ease-out both;
-}
+:root[data-turn-playing]::view-transition-image-pair(reader-page) { animation-play-state: running; }
 
-.page-effect-slide .page-flip--prev {
-  background: linear-gradient(
-    270deg,
-    rgba(0, 0, 0, 0.18) 0%,
-    transparent 16%,
-    transparent 100%
-  );
-  animation: page-slide-overlay-prev var(--page-turn-duration) ease-out both;
-}
-
-.page-effect-fade .page-flip,
-.page-effect-zoom .page-flip,
-.page-effect-none .page-flip {
-  display: none;
-}
-
-@keyframes page-slide-next {
-  0% { transform: translateX(7%); opacity: 0.45; }
-  100% { transform: translateX(0); opacity: 1; }
-}
-
-@keyframes page-slide-prev {
-  0% { transform: translateX(-7%); opacity: 0.45; }
-  100% { transform: translateX(0); opacity: 1; }
-}
-
-@keyframes page-slide-overlay-next {
-  0% { transform: translateX(-8%); opacity: 0.9; }
-  100% { transform: translateX(0); opacity: 0; }
-}
-
-@keyframes page-slide-overlay-prev {
-  0% { transform: translateX(8%); opacity: 0.9; }
-  100% { transform: translateX(0); opacity: 0; }
-}
-
-@keyframes page-fade {
-  0% { opacity: 0.25; }
-  100% { opacity: 1; }
-}
-
-@keyframes page-zoom {
-  0% { transform: scale(0.965); opacity: 0.55; }
-  100% { transform: scale(1); opacity: 1; }
+@keyframes reader-paper-turn {
+  0%   { --turn-edge: 105%; --turn-fold: 0%; --turn-angle: var(--turn-corner); transform: none; }
+  28%  { --turn-edge: 81%; --turn-fold: 7%; }
+  52%  { --turn-edge: 43%; --turn-fold: 12%; --turn-angle: var(--turn-mid); transform: perspective(1600px) rotateY(var(--turn-lift)); }
+  78%  { --turn-edge: 10%; --turn-fold: 8%; }
+  100% { --turn-edge: -10%; --turn-fold: 0%; --turn-angle: var(--turn-flat); transform: none; }
 }
 
 .reader__loading,
@@ -7328,142 +7327,6 @@ input:focus-visible,
   }
 }
 
-/* ---------- page-turn polish ---------- */
-
-/* 纸页扫光：只让一道柔和的光带斜扫，正文保持不动 */
-.reader__stage.page-effect-sweep,
-.reader__stage.page-effect-curl {
-  overflow: hidden;
-}
-
-.page-effect-sweep .page-flip {
-  background: linear-gradient(
-    102deg,
-    transparent 36%,
-    rgba(255, 255, 255, 0.04) 44%,
-    rgba(255, 255, 255, 0.24) 50%,
-    rgba(255, 255, 255, 0.06) 56%,
-    transparent 64%
-  );
-  opacity: 0;
-}
-
-.page-effect-sweep .page-flip::after,
-.page-effect-sweep .page-flip::before {
-  display: none;
-}
-
-.page-effect-sweep .page-flip--next {
-  animation: page-sheen-next var(--page-turn-duration) cubic-bezier(0.3, 0.05, 0.2, 1) both;
-}
-
-.page-effect-sweep .page-flip--prev {
-  animation: page-sheen-prev var(--page-turn-duration) cubic-bezier(0.3, 0.05, 0.2, 1) both;
-}
-
-@keyframes page-sheen-next {
-  0% { opacity: 0; transform: translateX(52%) skewX(-9deg); }
-  12% { opacity: 1; }
-  62% { opacity: 0.9; }
-  100% { opacity: 0; transform: translateX(-52%) skewX(-9deg); }
-}
-
-@keyframes page-sheen-prev {
-  0% { opacity: 0; transform: translateX(-52%) skewX(9deg); }
-  12% { opacity: 1; }
-  62% { opacity: 0.9; }
-  100% { opacity: 0; transform: translateX(52%) skewX(9deg); }
-}
-
-/* 3D 翻页：一页纸沿装订边翻过去，正文不再跟着旋转 */
-.reader__stage.page-effect-curl {
-  perspective: 2000px;
-}
-
-.page-effect-curl .page-flip {
-  background: none;
-  opacity: 1;
-  box-shadow: none;
-  animation: none;
-}
-
-.page-effect-curl .page-flip::before {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: auto;
-  background: linear-gradient(90deg, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.06) 38%, transparent 62%);
-  box-shadow: none;
-  opacity: 0;
-  content: "";
-}
-
-.page-effect-curl .page-flip--prev::before {
-  background: linear-gradient(270deg, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.06) 38%, transparent 62%);
-}
-
-.page-effect-curl .page-flip::after {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  border: 0;
-  border-radius: 3px;
-  background:
-    linear-gradient(90deg, rgba(0, 0, 0, 0.1) 0%, transparent 16%, rgba(255, 255, 255, 0.3) 78%, rgba(255, 255, 255, 0.52) 100%),
-    color-mix(in srgb, var(--reader-bg) 92%, transparent);
-  box-shadow: 0 30px 60px -32px rgba(0, 0, 0, 0.55);
-  transform-origin: left center;
-  backface-visibility: hidden;
-  content: "";
-}
-
-.page-effect-curl .page-flip--prev::after {
-  background:
-    linear-gradient(270deg, rgba(0, 0, 0, 0.1) 0%, transparent 16%, rgba(255, 255, 255, 0.3) 78%, rgba(255, 255, 255, 0.52) 100%),
-    color-mix(in srgb, var(--reader-bg) 92%, transparent);
-  transform-origin: right center;
-}
-
-.page-effect-curl .page-flip--next::after {
-  animation: page-sheet-next var(--page-turn-duration) cubic-bezier(0.4, 0.15, 0.6, 1) both;
-}
-
-.page-effect-curl .page-flip--prev::after {
-  animation: page-sheet-prev var(--page-turn-duration) cubic-bezier(0.4, 0.15, 0.6, 1) both;
-}
-
-.page-effect-curl .page-flip--next::before {
-  animation: page-cast-next var(--page-turn-duration) ease-out both;
-}
-
-.page-effect-curl .page-flip--prev::before {
-  animation: page-cast-prev var(--page-turn-duration) ease-out both;
-}
-
-@keyframes page-sheet-next {
-  0% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
-  38% { transform: rotateY(-34deg); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.5); }
-  100% { transform: rotateY(-90deg); }
-}
-
-@keyframes page-sheet-prev {
-  0% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
-  38% { transform: rotateY(34deg); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.5); }
-  100% { transform: rotateY(90deg); }
-}
-
-@keyframes page-cast-next {
-  0% { opacity: 0; }
-  18% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
-@keyframes page-cast-prev {
-  0% { opacity: 0; }
-  18% { opacity: 1; }
-  100% { opacity: 0; }
-}
 /* ---------- Android / phone layout ---------- */
 
 html[data-platform="android"] .desktop-only {
