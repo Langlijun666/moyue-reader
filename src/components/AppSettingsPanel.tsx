@@ -136,8 +136,6 @@ export function AppSettingsPanel({
     return () => window.clearTimeout(timeout);
   }, [copied]);
 
-  if (!open) return null;
-
   const openDataFolder = async () => {
     if (!isTauri) {
       setError("数据文件夹仅在桌面版可用");
@@ -197,7 +195,7 @@ export function AppSettingsPanel({
 
   return (
     <Modal
-      open
+      open={open}
       onClose={onClose}
       ariaLabel="软件设置"
       layerClassName="app-settings-backdrop"

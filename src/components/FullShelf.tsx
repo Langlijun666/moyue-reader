@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { prefersReducedMotion } from "../lib/motion";
 import type { BookMeta, Progress } from "../types";
 import type { Category } from "../lib/categories";
 import { percentLabel } from "../lib/format";
@@ -96,6 +97,46 @@ export function FullShelf({
     });
   };
   const card = layout === "grid" ? "shelf-tile" : "shelf-row";
+  const shelf = useRef<HTMLDivElement>(null);
+  const beforePin = useRef<Map<HTMLElement, DOMRect> | null>(null);
+  const pinAnimations = useRef(new Map<HTMLElement, Animation>());
+
+  useLayoutEffect(() => {
+    const positions = beforePin.current;
+    beforePin.current = null;
+    if (!positions || prefersReducedMotion()) return;
+    for (const [element, before] of positions) {
+      if (!shelf.current?.contains(element)) continue;
+      pinAnimations.current.get(element)?.cancel();
+      const after = element.getBoundingClientRect();
+      const dx = before.left - after.left;
+      const dy = before.top - after.top;
+      if (Math.hypot(dx, dy) < 1 || after.bottom <= 0 || after.top >= window.innerHeight) continue;
+      const limit = (delta: number) => Math.max(-64, Math.min(64, delta));
+      const animation = element.animate(
+        [{ transform: `translate(${limit(dx)}px, ${limit(dy)}px)` }, { transform: "none" }],
+        { duration: 180, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" },
+      );
+      pinAnimations.current.set(element, animation);
+      const forget = () => {
+        if (pinAnimations.current.get(element) === animation) pinAnimations.current.delete(element);
+      };
+      animation.onfinish = forget;
+      animation.oncancel = forget;
+    }
+  });
+
+  const togglePin = (members: BookMeta[], pinned: boolean) => {
+    if (!IS_ANDROID && !prefersReducedMotion() && shelf.current) {
+      const positions = new Map<HTMLElement, DOMRect>();
+      for (const card of shelf.current.querySelectorAll<HTMLElement>(":scope > article")) {
+        const bounds = card.getBoundingClientRect();
+        if (bounds.bottom > 0 && bounds.top < window.innerHeight) positions.set(card, bounds);
+      }
+      beforePin.current = positions;
+    }
+    onTogglePin(members, pinned);
+  };
 
   return (
     <section className="full-shelf">
@@ -259,7 +300,7 @@ export function FullShelf({
             ) : null}
           </div>
         ) : (
-          <div className={layout === "grid" ? "full-shelf__grid" : "shelf-list"}>
+          <div ref={shelf} className={layout === "grid" ? "full-shelf__grid" : "shelf-list"}>
             {filtered.map((book) => {
               const volumeCount = (book.volumeCount ?? 0) > 1 ? `共 ${book.volumeCount} 卷` : undefined;
               const progress = book.progress;
@@ -300,7 +341,7 @@ export function FullShelf({
                   </div>
                   <ShelfBookActions
                     book={book}
-                    onTogglePin={onTogglePin}
+                    onTogglePin={togglePin}
                     onAssignCategories={onAssignCategories}
                     onChangeCover={onChangeCover}
                     onDelete={onDelete}

@@ -10,12 +10,28 @@
 
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
-| Local | 导入并阅读自己的电子书 | [Local 0.34.14](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.14) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.14_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.14](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.14) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.14_x64-setup.exe) |
+| Local | 导入并阅读自己的电子书 | [Local 0.34.18](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.18) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.18_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.18](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.18) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.18_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
+
+### Windows 0.34.18 更新
+
+- Windows Local 和 Online 的 3D 翻页会卷起刚读过的书页，文字和插图随纸面翻过，回翻时方向相反。旧版 WebView2 无法捕获书页时会使用扫光效果。
+- 横向滑动和淡入分别缩短至 130 和 105 毫秒。快速连按时可打断动画，按顺序翻页。轻微缩放只作用于正文和划线，修复长章节翻页时可能保存到前一页的问题。
+- 触控板支持水平滑动翻页，并过滤手势结束后的惯性。上下滚动时会累计细小位移，Page Up 和 Page Down 的滚动距离也已对齐。
+
+### Windows 0.34.17 更新
+
+- Windows 阅读设置改为右侧悬浮面板。打开或关闭设置时，正文保留原宽度和阅读位置，避免重新加载。调整字号和行距仍可实时预览。
+
+### Windows 0.34.16 更新
+
+- Windows 连续翻页等页面就绪后处理下一次输入。纸页扫光更短，「无动画」和系统「减少动态效果」会跳过翻页特效。
+- 阅读目录、排版和软件设置统一开合节奏，合上排版面板时会保留原阅读位置。置顶单本书或分卷时，书卡会短距离移到新位置。
+- PDF 新页绘制完成后才替换旧页，切到双页时两张页面会一起显示。Online 书城、公版书城和轻小说文库刷新当前列表时会保留已有书目，并显示刷新状态。
 
 ### Windows 0.34.14 更新
 
@@ -361,6 +377,7 @@ Online 版可从左侧导航打开「书城」，并在顶部切换三个来源�
 | --- | --- |
 | `←` / `PageUp` | 上一页 |
 | `→` / `PageDown` / `Space` | 下一页 |
+| 触控板横向滚动 | 左右翻页模式下前后翻页 |
 | 鼠标滚轮向下 / 向上 | 左右翻页模式：下一页 / 上一页；滚动模式：向下 / 向上滚动 |
 | `Ctrl+K` | 快速搜索并打开本地书籍 |
 | `Ctrl+F` | 打开全文搜索 |
