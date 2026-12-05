@@ -40,6 +40,8 @@ export type StoreSource = "online" | "gutenberg" | "wenku8";
 export interface StoreBookLink {
   source: StoreSource;
   id: string;
+  title?: string;
+  revision?: string;
   part: number;
   total: number;
   group?: string;

@@ -1239,6 +1239,41 @@ input:focus-visible,
   white-space: nowrap;
 }
 
+.shelf-tile__meta:has(.shelf-serial-status),
+.shelf-row__meta:has(.shelf-serial-status) {
+  align-items: center;
+}
+
+.shelf-serial-status {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  min-height: 24px;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+}
+
+.shelf-serial-status.has-update,
+.shelf-serial-status:hover:not(:disabled),
+.shelf-serial-status:focus-visible {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.shelf-tile__info .shelf-serial-error,
+.shelf-row__info .shelf-serial-error {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .shelf-tile__track {
   height: 2px;
   margin-top: 6px;

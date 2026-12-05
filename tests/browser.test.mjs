@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { build } from "vite";
 import { mockStore } from "./fixtures/store.mjs";
+import { serialVolumeFile, serialVolumeTransport, storedSerialVolumes } from "./fixtures/serialVolumes.mjs";
 
 const origin = "http://localhost:1420";
 const fixture = "/tests/fixtures/harness.html";
@@ -82,6 +83,79 @@ async function core(name) {
 
 test("IndexedDB reports an abort after request success and leaves no book", { timeout: 25_000 }, async () => {
   assert.deepEqual(await core("transactionRollback"), [true, true, false]);
+});
+
+test("serial checks preserve a known update while offline and reject stale checks after refollow", async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(() => {
+      window.replies = [];
+      window.__TAURI_INTERNALS__ = { invoke: (command, { url }) => {
+        if (command !== "fetch_store_page" || new URL(url).searchParams.get("q") !== "原书名") throw Error("wrong lookup");
+        return new Promise((resolve, reject) => window.replies.push({ resolve, reject }));
+      } };
+      window.feed = (id, updated) => '<feed><entry><id>urn:wenku8articleid:' + id +
+        '</id><title>原书名</title><author><name>Author</name></author><updated>' + updated +
+        '</updated><link rel="acquisition" href="/epub/a.epub" /></entry></feed>';
+    });
+    await page.goto(origin + fixture);
+    await page.evaluate(() => window.regressions.mountSerialShelf("2026-01-01"));
+    await page.waitForFunction(() => window.serial);
+    const key = "wenku8:17";
+    await page.evaluate(() => window.serial.toggle(window.serialEntry));
+    await page.waitForFunction(() => window.replies.length === 1);
+    await page.evaluate(() => window.replies[0].resolve(window.feed("17", "2026-02-01")));
+    await page.waitForFunction((key) => window.serial.follows[key]?.available, key);
+    await page.evaluate((key) => { void window.serial.check(key); void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 2);
+    await page.evaluate(() => window.replies[1].reject(Error("offline")));
+    await page.waitForFunction((key) => window.serial.errors[key] === "offline" && window.serial.follows[key].available, key);
+    await page.evaluate((key) => { void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 3);
+    await page.evaluate(() => window.replies[2].resolve(window.feed("17", "")));
+    await page.waitForFunction((key) => window.serial.follows[key].available && window.serial.follows[key].needsBaseline, key);
+    await page.evaluate((key) => { void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 4);
+    await page.evaluate(() => window.replies[3].resolve(window.feed("17", "2025-12-01")));
+    await page.waitForFunction((key) => window.serial.errors[key]?.includes("较早") && window.serial.follows[key].available, key);
+    await page.evaluate((key) => { void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 5);
+    await page.evaluate(() => {
+      window.serial.toggle(window.serialEntry);
+      window.serial.toggle(window.serialEntry);
+      window.replies[4].resolve(window.feed("17", "2026-03-01"));
+    });
+    await page.waitForFunction(() => window.replies.length === 6);
+    await page.evaluate(() => window.replies[5].resolve(window.feed("18", "2026-04-01")));
+    await page.waitForFunction((key) => window.serial.errors[key]?.includes("相同编号"), key);
+    assert.equal(await page.evaluate((key) => window.serial.follows[key].available, key), false);
+    await page.reload();
+    await page.evaluate(() => window.regressions.mountSerialShelf());
+    await page.waitForFunction(() => window.replies.length === 1);
+    await page.evaluate(() => window.replies[0].resolve(window.feed("17", "2026-04-01")));
+    await page.waitForFunction((key) => window.serial.follows[key]?.checkedAt, key);
+    assert.deepEqual(await page.evaluate((key) => {
+      const follow = window.serial.follows[key];
+      return [follow.needsBaseline, follow.available];
+    }, key), [true, false]);
+  });
+});
+
+test("serial updates keep reading anchors, stack new volumes and roll back the entire set on failure", async () => {
+  assert.deepEqual(await core("serialImportRegression"), {
+    stale: true, textGrew: true, sameQuote: true, oldTextKept: true,
+    rollback: true, epubGrew: true, editions: [3, 3], originalGroup: true,
+    ids: ["kept-one", "kept-two", "new-2"], unchangedBytes: true, metadataPreserved: true,
+    repeatChanged: false, repeatWrites: 0, addedParagraph: true, assetRefused: true, epubRewriteRefused: true,
+  });
+});
+
+test("serial updates verify a legacy stack before linking and never restore a copy deleted during download", async () => {
+  const result = await core("serialLegacyRegression");
+  assert.deepEqual(result, {
+    forcedPartial: true, rejectedDifferent: true, stillUnlinked: true, originalGroup: "legacy-split:legacy-01",
+    preserved: Array(3).fill("legacy-split:legacy-01"), oldIds: ["legacy-01", "legacy-02"],
+    sourceTitle: "岛记", hasRevision: false, rejectedRelink: true, wrongTxt: true, conflict: true, trashKept: true,
+  });
 });
 
 test("a failed restore rolls back the database and reading progress and can be retried", { timeout: 25_000 }, async () => {
@@ -920,6 +994,72 @@ test("Online shows background downloads on the shelf and saves wishlist and link
   } });
 });
 
+test("a followed TXT survives a stale source package and gains chapters in its original shelf entry", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    // Install both layers in a single script so initialization order survives reload.
+    await page.addInitScript({ content: `(${mockStore.toString()})(); (${function () {
+      localStorage.setItem("moyue.settings.v1", JSON.stringify({ readingMode: "paginated", columns: 1 }));
+      const original = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        const titles = ["第一章 山路", "第二章 渡口", "第三章 灯塔"];
+        const count = Number(localStorage.getItem("fixture.txtCatalog") || 2);
+        if (command === "fetch_store_page" && args.url.includes("/fenlei/"))
+          return '<div class="item"><h3><a href="/42/">沿海行记</a></h3></div>';
+        if (command === "fetch_store_page" && args.url.endsWith("/42/"))
+          return '<div class="item"><h1><a href="/42/">沿海行记</a></h1></div><div id="list">' +
+            titles.slice(0, count).map((title, i) => '<li><a href="/42/' + i + '.html">' + title + '</a></li>').join("") + '</div>';
+        if (command === "fetch_store_segment") {
+          window.storeJobs.txtSegments.push(args.url);
+          const packed = Number(localStorage.getItem("fixture.txtPackage") || 2);
+          const txt = titles.slice(0, packed).map((title, i) => title + "\n\n此处是第" + (i + 1) + "章的正文。").join("\n\n");
+          return btoa(String.fromCharCode(...new TextEncoder().encode(txt)));
+        }
+        return original(command, args);
+      };
+    }.toString()})();` });
+    await page.goto(origin);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    await button("书城").click();
+    await page.locator(".book-store:visible").getByRole("button", { name: /沿海行记/ }).click();
+    const detail = page.getByRole("dialog", { name: "沿海行记 详情" });
+    await detail.getByText(/最新 第二章 渡口/).waitFor();
+    await detail.getByRole("button", { name: "只放进书架" }).click();
+    await detail.getByRole("button", { name: "开启追更" }).click();
+    await detail.getByRole("button", { name: "取消追更" }).waitFor();
+    const shelfRecords = () => new Promise((resolve) => {
+      const open = indexedDB.open("moyue-library");
+      open.onsuccess = () => {
+        const db = open.result;
+        const get = db.transaction("books").objectStore("books").getAll();
+        get.onsuccess = () => { db.close(); resolve(get.result.map((book) => ({ id: book.id, text: new TextDecoder().decode(book.data) }))); };
+      };
+    });
+    const old = await page.evaluate(shelfRecords);
+    assert.equal(old.length, 1);
+    await page.evaluate(() => localStorage.setItem("fixture.txtCatalog", "3"));
+    await page.reload();
+    const update = button("更新《沿海行记》");
+    await update.waitFor();
+    assert.equal(await page.evaluate(() => window.storeJobs.txtSegments.length), 0);
+    await update.click();
+    await page.getByText(/书源的 TXT 尚未包含最新章节/).waitFor();
+    assert.deepEqual(await page.evaluate(shelfRecords), old);
+    await page.evaluate(() => localStorage.setItem("fixture.txtPackage", "3"));
+    await update.click();
+    await page.getByText("已是最新", { exact: true }).waitFor();
+    const updated = await page.evaluate(shelfRecords);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].id, old[0].id);
+    assert.ok(updated[0].text.startsWith(old[0].text) && updated[0].text.includes("第三章 灯塔"));
+    await page.locator('input[type=file][multiple]').setInputFiles({
+      name: "沿海行记.txt", mimeType: "text/plain", buffer: Buffer.from(old[0].text),
+    });
+    await button("目录").click();
+    await button("第三章 灯塔").click();
+    await page.locator(".reader__chapter-label").filter({ hasText: "第三章 灯塔" }).waitFor();
+  }, { mode: "online" });
+});
+
 test("Online searches sources independently and keeps same-title listings separate", { timeout: 35_000 }, async () => {
   await withPage(async (page) => {
     await page.addInitScript(mockStore);
@@ -1068,4 +1208,130 @@ test("Online tries a public-domain mirror when the original download fails", { t
     await page.evaluate(() => window.storeJobs.complete(window.storeJobs.starts[0]));
     await page.locator(".reader__title").waitFor();
   }, { mode: "online", files: (route) => route.fulfill({ contentType: "application/epub+zip", body: sample }) });
+});
+
+test("Online follows a Wenku8 stack across restarts and adds a new volume without losing the old books", { timeout: 50_000 }, async () => {
+  const volumes = await Promise.all([1, 2, 3].map((number) => serialVolumeFile(number)));
+  let rejectThirdVolume = true;
+  await withPage(async (page) => {
+    await page.addInitScript({ content: serialVolumeTransport });
+    await page.goto(origin);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    await button("书城").click();
+    await page.getByRole("tab", { name: "轻小说文库" }).click();
+    await button("连载样书，作者甲").click();
+    await button("只放进书架").click();
+    const detail = page.getByRole("dialog", { name: "连载样书 详情" });
+    await detail.getByText("已在书架", { exact: true }).waitFor();
+    await button("关闭详情").click();
+    await button("返回书架").click();
+
+    const original = await page.evaluate(storedSerialVolumes);
+    assert.equal(original.length, 2);
+    await button("连载样书，共 2 卷").click();
+    const picker = page.getByRole("dialog", { name: "连载样书 分卷" });
+    await picker.locator(".volume-picker__item").nth(1).click();
+    const secondId = original[1].id;
+    await page.waitForFunction((id) => JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}")[id]?.cfi, secondId);
+    await button("回到书架").click();
+    const marks = await page.evaluate((id) => {
+      const progress = JSON.parse(localStorage.getItem("moyue.progress.v1"))[id];
+      const location = { cfi: progress.cfi, chapter: progress.chapter, percent: progress.percent, createdAt: 1 };
+      localStorage.setItem("moyue.bookmarks.v1", JSON.stringify({ [id]: [{ ...location, id: "bookmark" }] }));
+      localStorage.setItem("moyue.highlights.v1", JSON.stringify({ [id]: [{
+        ...location, id: "highlight", color: "gold", text: "正文", note: "连载笔记", updatedAt: 1,
+      }] }));
+      return ["moyue.progress.v1", "moyue.bookmarks.v1", "moyue.highlights.v1"].map((key) => localStorage.getItem(key));
+    }, secondId);
+
+    const more = button("《连载样书》的更多操作");
+    await more.click();
+    await button("开启追更").click();
+    await button("检查《连载样书》的更新").waitFor();
+    await page.waitForFunction(() => window.serialSearches > 0);
+    await page.evaluate(() => localStorage.setItem("fixture.serialRevision", "2"));
+    await page.reload();
+    const update = button("更新《连载样书》");
+    await update.waitFor();
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 0);
+    await button("切换为列表模式").click();
+    await update.click();
+    await page.getByText("重试更新", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(storedSerialVolumes), original);
+
+    rejectThirdVolume = false;
+    await update.click();
+    await button("连载样书，共 3 卷").waitFor();
+    const after = await page.evaluate(storedSerialVolumes);
+    assert.equal(after.length, 3);
+    assert.deepEqual(after.slice(0, 2), original);
+    assert.equal(after[2].groupId, original[0].groupId);
+    assert.equal(after[2].part, 3);
+    assert.deepEqual(await page.evaluate(() =>
+      ["moyue.progress.v1", "moyue.bookmarks.v1", "moyue.highlights.v1"].map((key) => localStorage.getItem(key))), marks);
+
+    await more.click();
+    await button("取消追更").click();
+    await page.reload();
+    await more.click();
+    await button("开启追更").waitFor();
+    assert.equal(await page.evaluate(() => window.serialSearches), 0);
+  }, { mode: "online", files: (route, pathname) => {
+    const number = Number(/\/(\d+)\.epub$/.exec(pathname)?.[1]);
+    if (!volumes[number - 1] || (number === 3 && rejectThirdVolume)) return route.fulfill({ status: 503 });
+    return route.fulfill({ contentType: "application/epub+zip", body: volumes[number - 1] });
+  } });
+});
+
+async function openLegacySerialDetail(page, localFiles) {
+  await page.addInitScript({ content: serialVolumeTransport });
+  await page.goto(origin);
+  await page.locator('input[type="file"][multiple]').setInputFiles(localFiles.map((buffer, i) => ({
+    name: `旧书${i}.epub`, mimeType: "application/epub+zip", buffer,
+  })));
+  await page.getByRole("button", { name: "回到书架", exact: true }).click();
+  await page.getByRole("button", { name: "书城", exact: true }).click();
+  await page.getByRole("tab", { name: "轻小说文库" }).click();
+  await page.getByRole("button", { name: "连载样书，作者甲", exact: true }).click();
+  return page.getByRole("dialog", { name: "连载样书 详情" });
+}
+
+test("Online verifies a legacy EPUB before linking it, then keeps its ID and follows the new stack", { timeout: 35_000 }, async () => {
+  const local = await serialVolumeFile(1, "《连载样书》");
+  const first = await serialVolumeFile(1);
+  const second = await serialVolumeFile(2);
+  let wrongFirst = true;
+  await withPage(async (page) => {
+    const detail = await openLegacySerialDetail(page, [local]);
+    const link = detail.getByRole("button", { name: "关联书架旧版" });
+    const original = await page.evaluate(storedSerialVolumes);
+    await link.click();
+    await detail.getByText(/原书和笔记已保留/).waitFor();
+    assert.deepEqual(await page.evaluate(storedSerialVolumes), original);
+    assert.equal(await detail.getByRole("button", { name: "取消追更" }).count(), 0);
+    wrongFirst = false;
+    await link.click();
+    await detail.getByRole("button", { name: "取消追更" }).waitFor();
+    await page.getByRole("button", { name: "关闭详情" }).click();
+    await page.getByRole("button", { name: "返回书架" }).click();
+    await page.getByRole("button", { name: "连载样书，共 2 卷" }).waitFor();
+    const updated = await page.evaluate(storedSerialVolumes);
+    assert.equal(updated.length, 2);
+    assert.equal(updated[0].id, original[0].id);
+    assert.deepEqual(updated[0].sha256, original[0].sha256);
+    assert.ok(updated[0].groupId && updated[1].groupId === updated[0].groupId);
+  }, { mode: "online", files: (route, pathname) => route.fulfill({
+    contentType: "application/epub+zip", body: pathname.endsWith("/1.epub") && !wrongFirst ? first : second,
+  }) });
+});
+
+test("Online keeps linking unavailable when two different legacy books share the store title", async () => {
+  const books = await Promise.all([1, 2].map((number) => serialVolumeFile(number, "连载样书")));
+  await withPage(async (page) => {
+    const detail = await openLegacySerialDetail(page, books);
+    await detail.getByRole("button", { name: "只放进书架" }).waitFor();
+    assert.equal((await page.evaluate(storedSerialVolumes)).length, 2);
+    assert.equal(await detail.getByRole("button", { name: "关联书架旧版" }).count(), 0);
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 0);
+  }, { mode: "online" });
 });

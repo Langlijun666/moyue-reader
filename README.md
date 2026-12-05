@@ -11,11 +11,17 @@
 | 发行版 | 适用场景 | GitHub Release | 阿里云 OSS |
 | --- | --- | --- | --- |
 | Local | 导入并阅读自己的电子书 | [Local 0.34.18](https://github.com/Langlijun666/moyue-reader/releases/tag/local-v0.34.18) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/Moyue_0.34.18_x64-setup.exe) |
-| Online | 本地阅读，另带在线书城 | [Online 0.34.18](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.18) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.18_x64-setup.exe) |
+| Online | 本地阅读，另带在线书城 | [Online 0.34.19](https://github.com/Langlijun666/moyue-reader/releases/tag/online-v0.34.19) | [下载安装包](https://moyue-release-files.oss-cn-hangzhou.aliyuncs.com/updates/online/Moyue.Online_0.34.19_x64-setup.exe) |
 
 两个版本的书库分别保存。需要在版本间迁移时，可先在原版导出 ZIP，再在目标版恢复。后续版本可通过 [下载站](https://langlijun666.github.io/moyue-reader/) 或 [全部 Windows Releases](https://github.com/Langlijun666/moyue-reader/releases) 获取。
 
 Windows 安装包未做 Authenticode 签名，SmartScreen 可能显示「未知发布者」。墨阅内置更新会验证 Tauri 更新签名。
+
+### Windows Online 0.34.19 更新
+
+- Windows Online 的书架新增「开启追更」，支持线上书城和轻小说文库。打开应用时会检查已关注的书，书架会提示可获取的更新。
+- 新卷会加入原书堆，保留阅读进度、书签和笔记。如果书源目录比下载文件更新，稍后可重试，原书可继续阅读。
+- 书城详情可通过「关联书架旧版」核对已有正文，匹配后即可在原书上开启追更。
 
 ### Windows 0.34.18 更新
 

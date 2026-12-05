@@ -71,10 +71,12 @@ export async function searchStoreSource(source: StoreSource, query: string): Pro
   return (await searchWenku8(query)).books.map((book) => ({ ...book, source }));
 }
 
-function bookLinks(book: BookMeta): StoreBookLink[] {
+export function bookLinks(book: BookMeta): StoreBookLink[] {
   return Array.isArray(book.storeLinks) ? book.storeLinks.filter((link) =>
     link && validSource(link.source) && typeof link.id === "string" && link.id &&
     (link.group === undefined || typeof link.group === "string") &&
+    (link.title === undefined || typeof link.title === "string") &&
+    (link.revision === undefined || typeof link.revision === "string") &&
     Number.isSafeInteger(link.part) && Number.isSafeInteger(link.total) && link.part > 0 && link.part <= link.total,
   ) : [];
 }
@@ -82,10 +84,16 @@ function bookLinks(book: BookMeta): StoreBookLink[] {
 export function linkStoreBook<T extends BookMeta>(book: T, link?: StoreBookLink): T {
   if (!link) return book;
   const links = bookLinks(book);
-  if (links.some((existing) =>
+  const index = links.findIndex((existing) =>
     storeKey(existing) === storeKey(link) && existing.group === link.group &&
-    existing.part === link.part && existing.total === link.total,
-  )) return book;
+    existing.part === link.part && existing.total === link.total);
+  if (index >= 0) {
+    const existing = links[index];
+    const title = link.title || existing.title;
+    const revision = link.revision ?? existing.revision;
+    if (existing.title === title && existing.revision === revision) return book;
+    return { ...book, storeLinks: links.map((item, i) => i === index ? { ...item, title, revision } : item) };
+  }
   return { ...book, storeLinks: [...links, link] };
 }
 

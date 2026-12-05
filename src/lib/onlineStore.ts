@@ -149,7 +149,8 @@ function parseSearchItem(item: Element): StoreBook | null {
 function parseDetail(doc: Document, fallback?: StoreBook): StoreBook | null {
   const item = doc.querySelector(".item");
   const url =
-    toAbsolute(item?.querySelector("h1 a")?.getAttribute("href")) ?? fallback?.url;
+    toAbsolute(item?.querySelector("h1 a")?.getAttribute("href")) ??
+    toAbsolute(doc.querySelector('link[rel="canonical"]')?.getAttribute("href")) ?? fallback?.url;
   const id = bookId(url) ?? fallback?.id;
   if (!url || !id) return null;
   const [status, category] = parseStatusSpans(item ?? doc.body);
@@ -207,11 +208,13 @@ export async function searchStore(term: string): Promise<StoreBook[]> {
     .filter((book): book is StoreBook => book !== null);
 }
 
-export async function loadBookDetail(book: StoreBook): Promise<StoreBook> {
+export async function loadBookDetail(book: StoreBook, verifyIdentity = false): Promise<StoreBook> {
   const html = await invoke<string>("fetch_store_page", {
     url: `${STORE_ORIGIN}/${book.id}/`,
   });
-  return parseDetail(parseHtml(html), book) ?? book;
+  const detail = parseDetail(parseHtml(html), verifyIdentity ? undefined : book);
+  if (verifyIdentity && (!detail || detail.id !== book.id)) throw new Error("书源未返回相同编号的书目");
+  return detail ?? book;
 }
 
 async function loadSegments(id: string): Promise<StoreSegment[]> {

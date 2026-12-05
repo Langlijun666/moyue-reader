@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { StoreSource } from "../types";
+import type { StoreSource, VolumeIdentity } from "../types";
 import { gutenbergDownloadUrls, type GutenbergBook } from "./gutenbergStore";
 import { downloadStoreBook, loadBookDetail } from "./onlineStore";
 import { storeKey, type StoreEntry } from "./storeCatalog";
+import { serialRevision, type SerialEntry } from "./serialSources";
+import { hasSerialChapter } from "./serialImport";
 import {
   downloadEpub, ensureDownloadActive, importResultLabel, readDownloadedBook,
   type DownloadedBook, type EpubDownload, type StoreImportProps,
@@ -13,6 +15,14 @@ export interface StoreDownloadJob {
   phase: "active" | "partial" | "failed" | "done" | "cancelled";
   label: string;
   error?: string;
+  serialAction?: "link" | "update";
+}
+
+interface SerialUpdate {
+  action: "link" | "update";
+  resolve: () => Promise<SerialEntry>;
+  apply: (entry: SerialEntry, files: { file: File; identity?: VolumeIdentity }[], signal: AbortSignal) =>
+    Promise<{ bookId: string; changed: boolean }>;
 }
 
 interface PendingVolumes {
@@ -54,7 +64,7 @@ export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
     pending.current.clear();
   }, []);
 
-  const start = async (entry: StoreEntry): Promise<string | undefined> => {
+  const start = async (entry: StoreEntry, update?: SerialUpdate): Promise<string | undefined> => {
     const { source, id } = entry;
     if (active.current.has(source)) return;
     const key = storeKey(entry);
@@ -64,7 +74,7 @@ export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
     let checkpoint = pending.current.get(key);
     pending.current.delete(key);
     const publish = (phase: StoreDownloadJob["phase"], label: string, error?: string, starting = false) => {
-      const job = { entry, phase, label, error };
+      const job = { entry, phase, label, error, serialAction: update?.action };
       setJobs((previous) => {
         const index = previous.findIndex((item) => storeKey(item.entry) === key);
         if (starting || index === -1) return [job, ...previous.filter((_, i) => i !== index)];
@@ -83,6 +93,40 @@ export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
     let outcome: Omit<StoreDownloadJob, "entry"> | undefined;
 
     try {
+      if (update) {
+        // Updates use a fresh source and commit the complete edition together.
+        // A retained partial first download only contains its missing volumes.
+        await checkpoint?.finish();
+        checkpoint = undefined;
+        progress("正在核对书源版本…");
+        const remote = await update.resolve();
+        ensureDownloadActive(signal);
+        if (storeKey(remote) !== key) throw new Error("书源返回了其他书籍，请重新检查更新。");
+        const files: { file: File; identity?: VolumeIdentity }[] = [];
+        if (remote.source === "online") {
+          const file = await downloadStoreBook(remote, (done, total) => progress(`正在下载 ${done}/${total} 段…`), signal);
+          files.push({ file });
+        } else {
+          const task = await downloadEpub(remote.epubUrl, remote.title, true, signal,
+            (done, total) => progress(total ? `正在下载 ${Math.round(done / total * 100)}%` : "正在下载新版 EPUB…"));
+          try {
+            for (const part of task.sources) {
+              ensureDownloadActive(signal);
+              const file = await readDownloadedBook(part, signal);
+              files.push({ file, identity: part.identity });
+            }
+          } finally {
+            await task.finish();
+          }
+        }
+        ensureDownloadActive(signal);
+        progress("正在核对旧章节和阅读位置…");
+        const result = await update.apply(remote, files, signal);
+        outcome = { phase: "done", label: update.action === "link" ? "旧版已关联书源" :
+          result.changed ? "新内容已加入原书" : "已核对，书架已是当前版本" };
+        return result.bookId;
+      }
+
       // Keep at most one retained download per source until it is retried or removed.
       for (const [otherKey, item] of pending.current) {
         if (item.source !== source) continue;
@@ -100,7 +144,9 @@ export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
         if (!cover) cover = (await loadBookDetail(entry).catch(() => undefined))?.cover;
         ensureDownloadActive(signal);
         progress("正在放进书架…");
-        const result = await onImport(file, cover, undefined, signal, { source, id, part: 1, total: 1 });
+        const reported = serialRevision(entry);
+        const revision = reported && entry.latest && hasSerialChapter(await file.text(), entry.latest) ? reported : undefined;
+        const result = await onImport(file, cover, undefined, signal, { source, id, title: entry.title, revision, part: 1, total: 1 });
         if (result.status === "failed") throw new Error(result.message);
         outcome = { phase: "done", label: `《${entry.title}》${importResultLabel(result)}` };
         return signal.aborted ? undefined : result.bookId;
@@ -128,6 +174,7 @@ export function useStoreDownloads(onImport: StoreImportProps["onImport"]) {
           const payload = await readDownloadedBook(file, signal);
           const result = await onImport(payload, undefined, file.identity, signal, {
             source, id, part, total: checkpoint.total, group: file.identity?.groupId,
+            ...(source === "wenku8" ? { title: entry.title, revision: serialRevision(entry) } : {}),
           });
           if (result.status === "failed") throw new Error(result.message);
           if (result.status === "skipped") skipped += result.count;
