@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { StoreSource } from "../types";
 import {
   loadStoreWishlist, saveStoreWishlist, STORE_SOURCES, storeKey, type StoreEntry,
@@ -15,6 +15,7 @@ import { StoreDownloadPanel, StoreJobStatus } from "./StoreDownloadPanel";
 
 interface OnlineLibraryProps {
   open: boolean;
+  shelfSearch?: { title: string };
   downloadsOpen: boolean;
   onClose: () => void;
   onCloseDownloads: () => void;
@@ -31,7 +32,7 @@ const VIEWS: { id: StoreView; label: string }[] = [
 ];
 
 export function OnlineLibrary({
-  open, downloadsOpen, onClose, onCloseDownloads, serials, onOpenBooks,
+  open, shelfSearch, downloadsOpen, onClose, onCloseDownloads, serials, onOpenBooks,
 }: OnlineLibraryProps) {
   const [view, setView] = useState<StoreView>("online");
   const [visited, setVisited] = useState<StoreView[]>([]);
@@ -43,11 +44,18 @@ export function OnlineLibrary({
   const [query, setQuery] = useState("");
   const { term, results, submit, retry: retrySearch } = useStoreSearch();
 
-  const showView = (next: StoreView) => {
+  const showView = useCallback((next: StoreView) => {
     setDetail(null);
     setView(next);
     if (containerRef.current) containerRef.current.scrollTop = 0;
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!shelfSearch) return;
+    setQuery(shelfSearch.title);
+    submit(shelfSearch.title);
+    showView("search");
+  }, [shelfSearch, showView, submit]);
 
   // A completed background job must not pull the reader away from another view.
   const context = useRef({ open, view, detail, downloadsOpen, revision: 0 });

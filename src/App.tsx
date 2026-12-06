@@ -110,6 +110,7 @@ export default function App() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [libraryManagerOpen, setLibraryManagerOpen] = useState(false);
   const [onlineLibraryOpen, setOnlineLibraryOpen] = useState(false);
+  const [shelfStoreSearch, setShelfStoreSearch] = useState<{ title: string }>();
   const [storeDownloadsOpen, setStoreDownloadsOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [volumePicker, setVolumePicker] = useState<{ title: string; books: BookMeta[] } | null>(null);
@@ -1381,6 +1382,7 @@ export default function App() {
         {serials ? (
           <OnlineLibrary
             open={onlineLibraryOpen && !active}
+            shelfSearch={shelfStoreSearch}
             downloadsOpen={storeDownloadsOpen}
             onClose={() => setOnlineLibraryOpen(false)}
             onCloseDownloads={() => setStoreDownloadsOpen(false)}
@@ -1424,6 +1426,14 @@ export default function App() {
           <FullShelf
             books={shelf}
             serialFor={serials?.forShelf}
+            sourceSearchFor={serials ? (members) => {
+              const title = serials.sourceSearchTitle(members);
+              if (!title) return;
+              return () => {
+                setShelfStoreSearch({ title });
+                setOnlineLibraryOpen(true);
+              };
+            } : undefined}
             continueReading={continueReading}
             onContinue={(book) => void openBookDirect(book)}
             onQuickOpen={() => setQuickOpen(true)}

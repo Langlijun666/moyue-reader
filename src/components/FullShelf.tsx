@@ -24,6 +24,7 @@ export interface ShelfSerialControls {
 interface FullShelfProps {
   books: ShelfBook[];
   serialFor?: (members: BookMeta[]) => ShelfSerialControls | undefined;
+  sourceSearchFor?: (members: BookMeta[]) => (() => void) | undefined;
   continueReading?: { book: BookMeta; progress: Progress };
   onContinue: (book: BookMeta) => void;
   onQuickOpen: () => void;
@@ -50,6 +51,7 @@ interface FullShelfProps {
 export function FullShelf({
   books,
   serialFor,
+  sourceSearchFor,
   continueReading,
   onContinue,
   onQuickOpen,
@@ -359,6 +361,7 @@ export function FullShelf({
                   <ShelfBookActions
                     book={book}
                     serial={serial}
+                    onFindSource={serial ? undefined : sourceSearchFor?.(book.members)}
                     onTogglePin={togglePin}
                     onAssignCategories={onAssignCategories}
                     onChangeCover={onChangeCover}
@@ -403,9 +406,10 @@ function ShelfSerialStatus({ serial, title }: { serial: ShelfSerialControls; tit
 type ShelfBookActionsProps = Pick<FullShelfProps, "onTogglePin" | "onAssignCategories" | "onChangeCover" | "onDelete"> & {
   book: ShelfBook;
   serial?: ShelfSerialControls;
+  onFindSource?: () => void;
 };
 
-function ShelfBookActions({ book, serial, onTogglePin, onAssignCategories, onChangeCover, onDelete }: ShelfBookActionsProps) {
+function ShelfBookActions({ book, serial, onFindSource, onTogglePin, onAssignCategories, onChangeCover, onDelete }: ShelfBookActionsProps) {
   const [menu, setMenu] = useState<"above" | "below" | null>(null);
   const disclosure = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -438,7 +442,7 @@ function ShelfBookActions({ book, serial, onTogglePin, onAssignCategories, onCha
       >
         <Icon name="pin" size={15} />
       </button>
-      {single || serial ? (
+      {single || serial || onFindSource ? (
         <div
           className="shelf-more"
           ref={disclosure}
@@ -463,7 +467,7 @@ function ShelfBookActions({ book, serial, onTogglePin, onAssignCategories, onCha
             onClick={(event) => {
               const bounds = event.currentTarget.getBoundingClientRect();
               const availableBelow = window.innerHeight - bounds.bottom;
-              const actions = (single ? 3 : 0) + (serial ? (serial.following ? 2 : 1) : 0);
+              const actions = (single ? 3 : 0) + (serial?.following ? 2 : serial || onFindSource ? 1 : 0);
               const fitsBetterAbove = availableBelow < 16 + actions * 34 && bounds.top > availableBelow;
               setMenu(menu ? null : fitsBetterAbove ? "above" : "below");
             }}
@@ -494,10 +498,17 @@ function ShelfBookActions({ book, serial, onTogglePin, onAssignCategories, onCha
                   <button type="button" onClick={() => { closeMenu(); onChangeCover(book); }}>
                     <Icon name="image" size={15} />更换封面
                   </button>
-                  <button type="button" className="shelf-book-menu__remove" onClick={() => { closeMenu(); onDelete(book); }}>
-                    <Icon name="trash" size={15} />从书架移除
-                  </button>
                 </>
+              ) : null}
+              {onFindSource ? (
+                <button type="button" onClick={() => { closeMenu(); onFindSource(); }}>
+                  <Icon name="search" size={15} />去书城找书源
+                </button>
+              ) : null}
+              {single ? (
+                <button type="button" className="shelf-book-menu__remove" onClick={() => { closeMenu(); onDelete(book); }}>
+                  <Icon name="trash" size={15} />从书架移除
+                </button>
               ) : null}
             </div>
           ) : null}

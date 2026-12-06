@@ -68,6 +68,9 @@ export function StoreBookDetail({
           {error ? <p className="store-sheet__error">简介暂时无法加载。</p> : null}
           {intro ? <p className="store-sheet__intro">{intro}</p> : null}
           {shelf ? <p className="store-sheet__notice">{storeShelfLabel(shelf)}</p> : null}
+          {shelf && !ready && detail.source !== "gutenberg" ? (
+            <p className="store-sheet__notice">下载齐分卷后，可以开启追更。</p>
+          ) : null}
           {!shelf && onLinkLegacy ? (
             <p className="store-sheet__notice">书架中已有同名旧版。关联时会联网核对正文，匹配后在原书上开启追更。</p>
           ) : null}
