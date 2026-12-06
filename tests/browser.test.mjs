@@ -1283,16 +1283,24 @@ test("Online follows a Wenku8 stack across restarts and adds a new volume withou
   } });
 });
 
-async function openLegacySerialDetail(page, localFiles) {
+async function openLegacySerialDetail(page, localFiles, fromShelf = false) {
   await page.addInitScript({ content: serialVolumeTransport });
   await page.goto(origin);
   await page.locator('input[type="file"][multiple]').setInputFiles(localFiles.map((buffer, i) => ({
     name: `旧书${i}.epub`, mimeType: "application/epub+zip", buffer,
   })));
   await page.getByRole("button", { name: "回到书架", exact: true }).click();
-  await page.getByRole("button", { name: "书城", exact: true }).click();
-  await page.getByRole("tab", { name: "轻小说文库" }).click();
-  await page.getByRole("button", { name: "连载样书，作者甲", exact: true }).click();
+  if (fromShelf) {
+    await page.getByRole("button", { name: /连载样书.*的更多操作/ }).click();
+    await page.getByRole("button", { name: "去书城找书源", exact: true }).click();
+    assert.equal(await page.getByRole("textbox", { name: "搜索所有书源" }).inputValue(), "连载样书");
+    const source = page.getByRole("region", { name: "轻小说文库", exact: true });
+    await source.getByRole("button", { name: /连载样书.*作者甲/ }).click();
+  } else {
+    await page.getByRole("button", { name: "书城", exact: true }).click();
+    await page.getByRole("tab", { name: "轻小说文库" }).click();
+    await page.getByRole("button", { name: "连载样书，作者甲", exact: true }).click();
+  }
   return page.getByRole("dialog", { name: "连载样书 详情" });
 }
 
@@ -1302,7 +1310,7 @@ test("Online verifies a legacy EPUB before linking it, then keeps its ID and fol
   const second = await serialVolumeFile(2);
   let wrongFirst = true;
   await withPage(async (page) => {
-    const detail = await openLegacySerialDetail(page, [local]);
+    const detail = await openLegacySerialDetail(page, [local], true);
     const link = detail.getByRole("button", { name: "关联书架旧版" });
     const original = await page.evaluate(storedSerialVolumes);
     await link.click();
@@ -1315,6 +1323,8 @@ test("Online verifies a legacy EPUB before linking it, then keeps its ID and fol
     await page.getByRole("button", { name: "关闭详情" }).click();
     await page.getByRole("button", { name: "返回书架" }).click();
     await page.getByRole("button", { name: "连载样书，共 2 卷" }).waitFor();
+    await page.getByRole("button", { name: "《连载样书》的更多操作", exact: true }).click();
+    await page.getByRole("button", { name: "取消追更", exact: true }).waitFor();
     const updated = await page.evaluate(storedSerialVolumes);
     assert.equal(updated.length, 2);
     assert.equal(updated[0].id, original[0].id);

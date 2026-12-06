@@ -93,7 +93,15 @@ function useOnlineShelf(
     return first;
   };
   const canLinkLegacy = (entry: StoreEntry) => !shelf.has(storeKey(entry)) && Boolean(legacySerialCandidate(books, entry));
-  return { downloads, shelf, forEntry, forShelf, acquire, canLinkLegacy };
+  const sourceSearchTitle = (members: BookMeta[]) => {
+    const book = members[0];
+    if (!book || (book.format !== "epub" && book.format !== "txt")) return;
+    const links = members.flatMap(bookLinks);
+    const link = links.find((item) => item.source !== "gutenberg");
+    if (links.length && !link) return;
+    return (link?.title || book.groupTitle || book.title).trim().replace(/^《(.+)》$/u, "$1");
+  };
+  return { downloads, shelf, forEntry, forShelf, acquire, canLinkLegacy, sourceSearchTitle };
 }
 
 export type OnlineShelf = ReturnType<typeof useOnlineShelf>;

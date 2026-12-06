@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { StoreSource } from "../types";
 import {
   searchStoreSource, STORE_SOURCES, storeCover, storeKey, storeShelfLabel, storeSourceLabel,
@@ -50,7 +50,7 @@ export function useStoreSearch() {
   const [results, setResults] = useState<SearchResults>({});
   const request = useRef(0);
 
-  const search = async (source: StoreSource, keyword: string, generation: number) => {
+  const search = useCallback(async (source: StoreSource, keyword: string, generation: number) => {
     let result: SearchResult;
     try {
       const books = await searchStoreSource(source, keyword);
@@ -59,14 +59,14 @@ export function useStoreSearch() {
       result = { state: "failed" };
     }
     if (request.current === generation) setResults((previous) => ({ ...previous, [source]: result }));
-  };
+  }, []);
 
-  const submit = (keyword: string) => {
+  const submit = useCallback((keyword: string) => {
     const generation = ++request.current;
     setTerm(keyword);
     setResults({});
     for (const { id } of STORE_SOURCES) void search(id, keyword, generation);
-  };
+  }, [search]);
 
   const retry = (source: StoreSource) => {
     setResults((previous) => ({ ...previous, [source]: { state: "loading" } }));
