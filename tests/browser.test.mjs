@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { build } from "vite";
 import { mockStore } from "./fixtures/store.mjs";
+import { serialVolumeFile, serialVolumeTransport, storedSerialVolumes } from "./fixtures/serialVolumes.mjs";
 
 const origin = "http://localhost:1420";
 const fixture = "/tests/fixtures/harness.html";
@@ -82,6 +83,79 @@ async function core(name) {
 
 test("IndexedDB reports an abort after request success and leaves no book", { timeout: 25_000 }, async () => {
   assert.deepEqual(await core("transactionRollback"), [true, true, false]);
+});
+
+test("serial checks preserve a known update while offline and reject stale checks after refollow", async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(() => {
+      window.replies = [];
+      window.__TAURI_INTERNALS__ = { invoke: (command, { url }) => {
+        if (command !== "fetch_store_page" || new URL(url).searchParams.get("q") !== "原书名") throw Error("wrong lookup");
+        return new Promise((resolve, reject) => window.replies.push({ resolve, reject }));
+      } };
+      window.feed = (id, updated) => '<feed><entry><id>urn:wenku8articleid:' + id +
+        '</id><title>原书名</title><author><name>Author</name></author><updated>' + updated +
+        '</updated><link rel="acquisition" href="/epub/a.epub" /></entry></feed>';
+    });
+    await page.goto(origin + fixture);
+    await page.evaluate(() => window.regressions.mountSerialShelf("2026-01-01"));
+    await page.waitForFunction(() => window.serial);
+    const key = "wenku8:17";
+    await page.evaluate(() => window.serial.toggle(window.serialEntry));
+    await page.waitForFunction(() => window.replies.length === 1);
+    await page.evaluate(() => window.replies[0].resolve(window.feed("17", "2026-02-01")));
+    await page.waitForFunction((key) => window.serial.follows[key]?.available, key);
+    await page.evaluate((key) => { void window.serial.check(key); void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 2);
+    await page.evaluate(() => window.replies[1].reject(Error("offline")));
+    await page.waitForFunction((key) => window.serial.errors[key] === "offline" && window.serial.follows[key].available, key);
+    await page.evaluate((key) => { void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 3);
+    await page.evaluate(() => window.replies[2].resolve(window.feed("17", "")));
+    await page.waitForFunction((key) => window.serial.follows[key].available && window.serial.follows[key].needsBaseline, key);
+    await page.evaluate((key) => { void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 4);
+    await page.evaluate(() => window.replies[3].resolve(window.feed("17", "2025-12-01")));
+    await page.waitForFunction((key) => window.serial.errors[key]?.includes("较早") && window.serial.follows[key].available, key);
+    await page.evaluate((key) => { void window.serial.check(key); }, key);
+    await page.waitForFunction(() => window.replies.length === 5);
+    await page.evaluate(() => {
+      window.serial.toggle(window.serialEntry);
+      window.serial.toggle(window.serialEntry);
+      window.replies[4].resolve(window.feed("17", "2026-03-01"));
+    });
+    await page.waitForFunction(() => window.replies.length === 6);
+    await page.evaluate(() => window.replies[5].resolve(window.feed("18", "2026-04-01")));
+    await page.waitForFunction((key) => window.serial.errors[key]?.includes("相同编号"), key);
+    assert.equal(await page.evaluate((key) => window.serial.follows[key].available, key), false);
+    await page.reload();
+    await page.evaluate(() => window.regressions.mountSerialShelf());
+    await page.waitForFunction(() => window.replies.length === 1);
+    await page.evaluate(() => window.replies[0].resolve(window.feed("17", "2026-04-01")));
+    await page.waitForFunction((key) => window.serial.follows[key]?.checkedAt, key);
+    assert.deepEqual(await page.evaluate((key) => {
+      const follow = window.serial.follows[key];
+      return [follow.needsBaseline, follow.available];
+    }, key), [true, false]);
+  });
+});
+
+test("serial updates keep reading anchors, stack new volumes and roll back the entire set on failure", async () => {
+  assert.deepEqual(await core("serialImportRegression"), {
+    stale: true, textGrew: true, sameQuote: true, oldTextKept: true,
+    rollback: true, epubGrew: true, editions: [3, 3], originalGroup: true,
+    ids: ["kept-one", "kept-two", "new-2"], unchangedBytes: true, metadataPreserved: true,
+    repeatChanged: false, repeatWrites: 0, addedParagraph: true, assetRefused: true, epubRewriteRefused: true,
+  });
+});
+
+test("serial updates verify a legacy stack before linking and never restore a copy deleted during download", async () => {
+  const result = await core("serialLegacyRegression");
+  assert.deepEqual(result, {
+    forcedPartial: true, rejectedDifferent: true, stillUnlinked: true, originalGroup: "legacy-split:legacy-01",
+    preserved: Array(3).fill("legacy-split:legacy-01"), oldIds: ["legacy-01", "legacy-02"],
+    sourceTitle: "岛记", hasRevision: false, rejectedRelink: true, wrongTxt: true, conflict: true, trashKept: true,
+  });
 });
 
 test("a failed restore rolls back the database and reading progress and can be retried", { timeout: 25_000 }, async () => {
@@ -343,6 +417,266 @@ test("a delayed PDF page cannot overwrite the new page, and loading tasks are de
   });
 });
 
+test("PDF retains the drawn page while the next page is rendering", async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    await page.evaluate(async () => { window.pdf = await window.regressions.mountDelayedPdf(true); });
+    const canvas = page.locator(".pdf-reader__canvas");
+    await page.waitForFunction(() => window.pdf.progress().includes("pdf:1"));
+    const firstPage = await canvas.evaluate((node) => node.toDataURL());
+    await page.getByRole("button", { name: "下一页" }).click();
+    await page.waitForFunction(() => window.pdf.waiting());
+    assert.equal(await canvas.evaluate((node) => node.toDataURL()), firstPage);
+    assert.equal(await page.getByRole("status").textContent(), "正在绘制页面…");
+    await page.evaluate(() => window.pdf.release());
+    await page.waitForFunction(() => window.pdf.progress().includes("pdf:2"));
+    assert.notEqual(await canvas.evaluate((node) => node.toDataURL()), firstPage);
+    await page.evaluate(() => window.pdf.destroy());
+  });
+});
+
+test("a PDF spread keeps its unfinished second canvas hidden", async () => {
+  await withPage(async (page) => {
+    await page.goto(origin + fixture);
+    await page.evaluate(async () => { window.pdf = await window.regressions.mountDelayedPdf(true); });
+    await page.waitForFunction(() => window.pdf.progress().includes("pdf:1"));
+    await page.getByRole("button", { name: "单页", exact: true }).click();
+    await page.waitForFunction(() => window.pdf.waiting());
+    const pages = page.locator(".pdf-reader__page");
+    assert.equal(await pages.count(), 2);
+    assert.equal(await pages.first().isVisible(), true);
+    assert.equal(await pages.last().isVisible(), false);
+    await page.evaluate(() => window.pdf.release());
+    await pages.last().waitFor({ state: "visible" });
+    assert.equal(await pages.last().locator("canvas").evaluate((canvas) => canvas.style.width), "240px");
+    await page.evaluate(() => window.pdf.destroy());
+  });
+});
+
+const turnChapters = ["第一章 起步", "第二章 路口", "第三章 溪边", "第四章 归途", "第五章 灯火"];
+
+async function openTurnBook(page, pageEffect, paragraphs = [], readingMode = "paginated") {
+  await page.addInitScript((settings) => localStorage.setItem("moyue.settings.v1", JSON.stringify(settings)),
+    { readingMode, pageEffect, columns: 1 });
+  await page.goto(origin);
+  const book = turnChapters.map((chapter, i) => `${chapter}\n\n${paragraphs[i] ?? "这一章只有一段短文。"}`).join("\n\n");
+  await page.locator('input[type=file][multiple]').setInputFiles({
+    name: "翻页测试.txt", mimeType: "text/plain", buffer: Buffer.from(book),
+  });
+  const chapter = page.locator(".reader__chapter-label");
+  await chapter.filter({ hasText: turnChapters[0] }).waitFor();
+  return chapter;
+}
+
+test("rapid desktop page turns remain ordered with motion disabled", { timeout: 35_000 }, async () => {
+  for (const [effect, reducedMotion] of [["none", "no-preference"], ["sweep", "reduce"], ["curl", "reduce"], ["slide", "reduce"]]) {
+    await withPage(async (page) => {
+      const chapter = await openTurnBook(page, effect);
+      await page.evaluate(() => {
+        window.pageFlipCount = 0;
+        const viewport = document.querySelector(".reader__viewport");
+        const animate = viewport.animate.bind(viewport);
+        viewport.animate = (...args) => { window.pageFlipCount++; return animate(...args); };
+        if (document.startViewTransition) {
+          const transition = document.startViewTransition.bind(document);
+          document.startViewTransition = (...args) => { window.pageFlipCount++; return transition(...args); };
+        }
+        new MutationObserver((records) => {
+          for (const record of records) for (const node of record.addedNodes) {
+            if (node instanceof Element && node.matches(".page-flip")) window.pageFlipCount += 1;
+          }
+        }).observe(document.querySelector(".reader__stage"), { childList: true, subtree: true });
+        // The first two turns reach the start of the book before three advances.
+        for (const key of ["ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowRight"]) {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+        }
+      });
+      await chapter.filter({ hasText: turnChapters[3] }).waitFor();
+      await page.locator(".reader__viewport").dispatchEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+      await chapter.filter({ hasText: turnChapters[4] }).waitFor();
+      await page.evaluate(() => {
+        for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft"]) {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+        }
+      });
+      await chapter.filter({ hasText: turnChapters[3] }).waitFor();
+      assert.equal(await page.evaluate(() => window.pageFlipCount), 0);
+    }, { mode: effect === "curl" ? "online" : "local", context: { reducedMotion } });
+  }
+});
+
+async function pauseTurnAnimations(page) {
+  await page.evaluate(() => {
+    const viewport = document.querySelector(".reader__viewport");
+    const animate = Element.prototype.animate;
+    window.turnAnimations = [];
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if (viewport.contains(this)) {
+        animation.pause();
+        animation.currentTime = 0;
+        window.turnAnimations.push(animation);
+      }
+      return animation;
+    };
+  });
+}
+
+test("an active slide, fade or zoom never holds back the next page", { timeout: 35_000 }, async () => {
+  for (const effect of ["slide", "fade", "zoom"]) {
+    await withPage(async (page) => {
+      const chapter = await openTurnBook(page, effect);
+      await pauseTurnAnimations(page);
+      await page.keyboard.press("ArrowRight");
+      await chapter.filter({ hasText: turnChapters[1] }).waitFor();
+      await page.waitForFunction(() => window.turnAnimations.length === 1);
+      await page.keyboard.press("ArrowRight");
+      await chapter.filter({ hasText: turnChapters[2] }).waitFor();
+      await page.waitForFunction(() => window.turnAnimations[0].playState === "idle");
+    }, { mode: effect === "zoom" ? "online" : "local" });
+  }
+});
+
+test("a zoomed page saves the same EPUB anchor as an instant turn deep inside a chapter", { timeout: 35_000 }, async () => {
+  const text = Array.from({ length: 160 }, (_, i) =>
+    `第${i + 1}个路标。风从两侧的田野吹来，我们沿着溪边慢慢走。远处的房子越来越近，屋子的门窗都敞开着。`).join("\n\n");
+  const positions = {};
+  for (const effect of ["none", "zoom"]) {
+    await withPage(async (page) => {
+      const chapter = await openTurnBook(page, effect, [text]);
+      if (effect === "zoom") await pauseTurnAnimations(page);
+      const saved = await page.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))[0]?.cfi);
+      const anchors = [await saved.jsonValue()];
+      for (let turn = 1; turn <= 8; turn++) {
+        const left = await page.locator(".reader__viewport .epub-container").evaluate((node) => node.scrollLeft);
+        await page.keyboard.press("ArrowRight");
+        if (effect === "zoom") await page.waitForFunction((count) => window.turnAnimations.length >= count, turn);
+        await page.waitForFunction((previous) => document.querySelector(".reader__viewport .epub-container").scrollLeft > previous, left);
+        // epub.js measures again on the rendering frames following the scroll.
+        anchors.push(await page.evaluate(async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+          return Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1")))[0].cfi;
+        }));
+      }
+      assert.ok((await chapter.textContent()).includes(turnChapters[0]));
+      positions[effect] = anchors;
+    });
+  }
+  assert.equal(new Set(positions.none).size, 9);
+  assert.deepEqual(positions.zoom, positions.none);
+});
+
+test("the light sweep reverses direction and leaves the text stationary", async () => {
+  await withPage(async (page) => {
+    const chapter = await openTurnBook(page, "sweep");
+    await page.evaluate(() => {
+      const viewport = document.querySelector(".reader__viewport");
+      const animate = viewport.animate.bind(viewport);
+      window.sweeps = [];
+      viewport.animate = (...args) => {
+        const animation = animate(...args);
+        window.sweeps.push(animation);
+        return animation;
+      };
+    });
+    for (const [i, key] of ["ArrowRight", "ArrowLeft"].entries()) {
+      await page.keyboard.press(key);
+      await chapter.filter({ hasText: turnChapters[1 - i] }).waitFor();
+      await page.waitForFunction((count) => window.sweeps.length === count, i + 1);
+    }
+    const effects = await page.evaluate(() => window.sweeps.map(({ effect }) => ({
+      pseudo: effect.pseudoElement, from: effect.getKeyframes()[0].transform,
+    })));
+    assert.deepEqual(effects, [
+      { pseudo: "::after", from: "translateX(60%)" },
+      { pseudo: "::after", from: "translateX(-60%)" },
+    ]);
+  });
+});
+
+test("scroll reading keeps fine wheel motion and Page Up retraces Page Down", async () => {
+  await withPage(async (page) => {
+    const longChapter = Array.from({ length: 85 }, (_, i) => `第${i + 1}排，在纸上留一行字。`).join("\n\n");
+    await openTurnBook(page, "none", [longChapter], "scroll");
+    const scroller = page.locator(".reader__viewport .epub-container");
+    await page.waitForFunction(() => {
+      const node = document.querySelector(".reader__viewport .epub-container");
+      return node && node.scrollHeight > node.clientHeight * 2;
+    });
+    const [before, afterWheel] = await scroller.evaluate((node) => {
+      const before = node.scrollTop;
+      for (let i = 0; i < 8; i++) {
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: 0.5, bubbles: true, cancelable: true }));
+      }
+      return [before, node.scrollTop];
+    });
+    assert.equal(afterWheel - before, 4);
+    await page.keyboard.press("PageDown");
+    const [afterPageDown, height] = await scroller.evaluate((node) => [node.scrollTop, node.clientHeight]);
+    assert.ok(Math.abs(afterPageDown - afterWheel - height * 0.85) <= 1);
+    await page.keyboard.press("PageUp");
+    assert.ok(Math.abs(await scroller.evaluate((node) => node.scrollTop) - afterWheel) <= 1);
+  });
+});
+
+test("the paper turn captures actual EPUB ink and returns to the same page inside a chapter", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    const longChapter = Array.from({ length: 45 }, (_, i) => `路标${i + 1}。风从两侧的田野吹来，我们沿着溪边慢慢走。`).join("\n\n");
+    const chapter = await openTurnBook(page, "curl", [undefined, longChapter]);
+    // Hold the outgoing face flat so its pixels can be compared after the old iframe is gone.
+    const styles = await page.addStyleTag({ content: `
+      :root[data-turn-playing]::view-transition-image-pair(reader-page) { animation-play-state: paused !important; }
+    ` });
+    const clip = await page.evaluate(() => {
+      const frame = document.querySelector(".reader__viewport iframe");
+      const doc = frame.contentDocument;
+      const stamp = doc.createElement("div");
+      stamp.style.cssText = "position:fixed;top:60px;left:80px;width:20px;height:20px;background:#c4285a;z-index:1000";
+      doc.body.append(stamp);
+      const local = stamp.getBoundingClientRect();
+      const outer = frame.getBoundingClientRect();
+      return { x: Math.round(outer.left + local.left + 8), y: Math.round(outer.top + local.top + 8), width: 4, height: 4 };
+    });
+    const ink = await page.screenshot({ clip });
+    await page.evaluate(() => {
+      const start = document.startViewTransition.bind(document);
+      document.startViewTransition = (...args) => {
+        window.paperTurn = start(...args);
+        return window.paperTurn;
+      };
+    });
+    await page.keyboard.press("ArrowRight");
+    await chapter.filter({ hasText: turnChapters[1] }).waitFor();
+    await page.evaluate(() => window.paperTurn.ready);
+    assert.deepEqual(await page.screenshot({ clip }), ink, "the compositor retained the outgoing iframe pixels");
+    await styles.evaluate((node) => node.remove());
+    await page.evaluate(() => window.paperTurn.finished);
+    assert.notDeepEqual(await page.screenshot({ clip }), ink);
+    assert.equal(await page.locator("[data-reader-turn], [data-turn-playing], [data-capture-page]").count(), 0);
+
+    const scroller = page.locator(".reader__viewport .epub-container");
+    assert.equal(await scroller.evaluate((node) => node.scrollLeft), 0);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector(".reader__viewport .epub-container").scrollLeft > 0);
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelector(".reader__viewport .epub-container").scrollLeft === 0);
+    assert.ok((await chapter.textContent()).includes(turnChapters[1]));
+    await page.keyboard.press("ArrowLeft");
+    await chapter.filter({ hasText: turnChapters[0] }).waitFor();
+  });
+});
+
+test("paper turns still navigate in a browser without page snapshots", async () => {
+  await withPage(async (page) => {
+    await page.addInitScript(() => Object.defineProperty(document, "startViewTransition", { value: undefined }));
+    const chapter = await openTurnBook(page, "curl");
+    await page.keyboard.press("ArrowRight");
+    await chapter.filter({ hasText: turnChapters[1] }).waitFor();
+    await page.keyboard.press("ArrowLeft");
+    await chapter.filter({ hasText: turnChapters[0] }).waitFor();
+  });
+});
+
 test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layout", { timeout: 45_000 }, async () => {
   await withPage(async (page) => {
     await page.goto(origin);
@@ -374,7 +708,7 @@ test("Local opens and restores a real EPUB; Ctrl+B still toggles the reader layo
   }, { context: { viewport: { width: 1250, height: 620 } } });
 });
 
-test("Desktop readers share navigation and EPUB typography changes are visible beside the settings", { timeout: 45_000 }, async () => {
+test("Desktop readers share navigation and floating EPUB settings keep the reading view in place", { timeout: 45_000 }, async () => {
   await withPage(async (page) => {
     await page.goto(origin);
     const importInput = page.locator('input[type=file][multiple]');
@@ -397,18 +731,36 @@ test("Desktop readers share navigation and EPUB typography changes are visible b
     assert.equal(await action("更换封面").count(), 0);
 
     const viewport = page.locator(".reader__viewport");
+    const currentChapter = "一间朝南的书房";
+    const position = () => page.evaluate((name) => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))
+      .find(({ chapter }) => chapter === name)?.cfi, currentChapter);
+    await page.waitForFunction((name) => Object.values(JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}"))
+      .some(({ chapter, cfi }) => chapter === name && cfi.startsWith("epubcfi(")), currentChapter);
+    const currentFrame = await page.waitForFunction((name) => [...document.querySelectorAll(".reader__viewport iframe")].find((frame) =>
+      frame.contentDocument?.querySelector("h1")?.textContent?.includes(name),
+    )?.contentDocument, currentChapter);
+    const anchor = await position();
     const full = await viewport.boundingBox();
-    await action("阅读设置").click();
     const settings = page.getByRole("dialog", { name: "阅读设置" });
+    await action("阅读设置").click();
     const box = await settings.boundingBox();
-    const preview = await viewport.boundingBox();
-    assert.ok(preview.width < full.width && preview.x + preview.width <= box.x);
+    assert.ok(full.x < box.x && box.x < full.x + full.width);
+    assert.equal(await settings.evaluate((panel) => getComputedStyle(panel).position), "absolute");
     assert.equal(await page.locator(".drawer-backdrop").count(), 0);
-    await page.waitForFunction(() => {
-      const view = document.querySelector(".reader__viewport");
-      const container = view.querySelector(".epub-container");
-      return container && container.clientWidth <= view.clientWidth + 1;
-    });
+    const assertStableReadingView = async () => {
+      assert.deepEqual(await viewport.boundingBox(), full);
+      assert.equal(await viewport.evaluate((view, doc) => [...view.querySelectorAll("iframe")]
+        .some((frame) => frame.contentDocument === doc), currentFrame), true);
+      assert.equal(await position(), anchor);
+    };
+    await settings.evaluate((panel) => Promise.allSettled(panel.getAnimations().map((animation) => animation.finished)));
+    await assertStableReadingView();
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "hidden" });
+    await assertStableReadingView();
+    await currentFrame.dispose();
+
+    await action("阅读设置").click();
     const font = settings.getByRole("slider", { name: "字号" });
     const line = settings.getByRole("slider", { name: "行距" });
     await font.press("ArrowRight");
@@ -424,7 +776,7 @@ test("Desktop readers share navigation and EPUB typography changes are visible b
     await line.press("Escape");
     await settings.waitFor({ state: "hidden" });
     await chapter.filter({ hasText: "一间朝南的书房" }).waitFor({ state: "attached" });
-    assert.equal((await viewport.boundingBox()).width, full.width);
+    assert.deepEqual(await viewport.boundingBox(), full);
 
     await action("阅读设置").click();
     await settings.getByRole("button", { name: /左右翻页/ }).click();
@@ -642,6 +994,72 @@ test("Online shows background downloads on the shelf and saves wishlist and link
   } });
 });
 
+test("a followed TXT survives a stale source package and gains chapters in its original shelf entry", { timeout: 35_000 }, async () => {
+  await withPage(async (page) => {
+    // Install both layers in a single script so initialization order survives reload.
+    await page.addInitScript({ content: `(${mockStore.toString()})(); (${function () {
+      localStorage.setItem("moyue.settings.v1", JSON.stringify({ readingMode: "paginated", columns: 1 }));
+      const original = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        const titles = ["第一章 山路", "第二章 渡口", "第三章 灯塔"];
+        const count = Number(localStorage.getItem("fixture.txtCatalog") || 2);
+        if (command === "fetch_store_page" && args.url.includes("/fenlei/"))
+          return '<div class="item"><h3><a href="/42/">沿海行记</a></h3></div>';
+        if (command === "fetch_store_page" && args.url.endsWith("/42/"))
+          return '<div class="item"><h1><a href="/42/">沿海行记</a></h1></div><div id="list">' +
+            titles.slice(0, count).map((title, i) => '<li><a href="/42/' + i + '.html">' + title + '</a></li>').join("") + '</div>';
+        if (command === "fetch_store_segment") {
+          window.storeJobs.txtSegments.push(args.url);
+          const packed = Number(localStorage.getItem("fixture.txtPackage") || 2);
+          const txt = titles.slice(0, packed).map((title, i) => title + "\n\n此处是第" + (i + 1) + "章的正文。").join("\n\n");
+          return btoa(String.fromCharCode(...new TextEncoder().encode(txt)));
+        }
+        return original(command, args);
+      };
+    }.toString()})();` });
+    await page.goto(origin);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    await button("书城").click();
+    await page.locator(".book-store:visible").getByRole("button", { name: /沿海行记/ }).click();
+    const detail = page.getByRole("dialog", { name: "沿海行记 详情" });
+    await detail.getByText(/最新 第二章 渡口/).waitFor();
+    await detail.getByRole("button", { name: "只放进书架" }).click();
+    await detail.getByRole("button", { name: "开启追更" }).click();
+    await detail.getByRole("button", { name: "取消追更" }).waitFor();
+    const shelfRecords = () => new Promise((resolve) => {
+      const open = indexedDB.open("moyue-library");
+      open.onsuccess = () => {
+        const db = open.result;
+        const get = db.transaction("books").objectStore("books").getAll();
+        get.onsuccess = () => { db.close(); resolve(get.result.map((book) => ({ id: book.id, text: new TextDecoder().decode(book.data) }))); };
+      };
+    });
+    const old = await page.evaluate(shelfRecords);
+    assert.equal(old.length, 1);
+    await page.evaluate(() => localStorage.setItem("fixture.txtCatalog", "3"));
+    await page.reload();
+    const update = button("更新《沿海行记》");
+    await update.waitFor();
+    assert.equal(await page.evaluate(() => window.storeJobs.txtSegments.length), 0);
+    await update.click();
+    await page.getByText(/书源的 TXT 尚未包含最新章节/).waitFor();
+    assert.deepEqual(await page.evaluate(shelfRecords), old);
+    await page.evaluate(() => localStorage.setItem("fixture.txtPackage", "3"));
+    await update.click();
+    await page.getByText("已是最新", { exact: true }).waitFor();
+    const updated = await page.evaluate(shelfRecords);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].id, old[0].id);
+    assert.ok(updated[0].text.startsWith(old[0].text) && updated[0].text.includes("第三章 灯塔"));
+    await page.locator('input[type=file][multiple]').setInputFiles({
+      name: "沿海行记.txt", mimeType: "text/plain", buffer: Buffer.from(old[0].text),
+    });
+    await button("目录").click();
+    await button("第三章 灯塔").click();
+    await page.locator(".reader__chapter-label").filter({ hasText: "第三章 灯塔" }).waitFor();
+  }, { mode: "online" });
+});
+
 test("Online searches sources independently and keeps same-title listings separate", { timeout: 35_000 }, async () => {
   await withPage(async (page) => {
     await page.addInitScript(mockStore);
@@ -703,14 +1121,24 @@ test("Online shows a full first row at desktop window sizes and keeps global sea
       const invoke = tauri.invoke;
       tauri.invoke = (command, args) => {
         if (command !== "fetch_store_page" || !args.url.includes("/fenlei/")) return invoke(command, args);
-        return Array.from({ length: 16 }, (_, index) =>
-          `<div class="item"><h3><a href="/${100 + index}/">测试小说 ${index + 1}</a></h3></div>`,
+        const html = (prefix) => Array.from({ length: 16 }, (_, index) =>
+          `<div class="item"><h3><a href="/${100 + index}/">${prefix} ${index + 1}</a></h3></div>`,
         ).join("");
+        if (window.holdCatalog) return new Promise((resolve) => { window.releaseCatalog = () => resolve(html("新书目")); });
+        return html("测试小说");
       };
     });
     await page.getByRole("button", { name: "书城", exact: true }).click();
     const grid = page.locator(".book-store:visible .online-store__grid");
     await grid.getByRole("button", { name: /测试小说 1，/ }).waitFor();
+    await page.evaluate(() => { window.holdCatalog = true; });
+    await page.getByRole("button", { name: "刷新线上书城" }).click();
+    await page.waitForFunction(() => Boolean(window.releaseCatalog));
+    assert.equal(await grid.getByRole("button", { name: /测试小说 1，/ }).count(), 1);
+    assert.equal(await grid.getAttribute("aria-busy"), "true");
+    assert.equal(await grid.locator(".store-card--skeleton").count(), 0);
+    await page.evaluate(() => window.releaseCatalog());
+    await grid.getByRole("button", { name: /新书目 1，/ }).waitFor();
 
     for (const [width, height] of [[900, 620], [980, 620], [981, 620], [1280, 840]]) {
       await page.setViewportSize({ width, height });
@@ -780,4 +1208,130 @@ test("Online tries a public-domain mirror when the original download fails", { t
     await page.evaluate(() => window.storeJobs.complete(window.storeJobs.starts[0]));
     await page.locator(".reader__title").waitFor();
   }, { mode: "online", files: (route) => route.fulfill({ contentType: "application/epub+zip", body: sample }) });
+});
+
+test("Online follows a Wenku8 stack across restarts and adds a new volume without losing the old books", { timeout: 50_000 }, async () => {
+  const volumes = await Promise.all([1, 2, 3].map((number) => serialVolumeFile(number)));
+  let rejectThirdVolume = true;
+  await withPage(async (page) => {
+    await page.addInitScript({ content: serialVolumeTransport });
+    await page.goto(origin);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    await button("书城").click();
+    await page.getByRole("tab", { name: "轻小说文库" }).click();
+    await button("连载样书，作者甲").click();
+    await button("只放进书架").click();
+    const detail = page.getByRole("dialog", { name: "连载样书 详情" });
+    await detail.getByText("已在书架", { exact: true }).waitFor();
+    await button("关闭详情").click();
+    await button("返回书架").click();
+
+    const original = await page.evaluate(storedSerialVolumes);
+    assert.equal(original.length, 2);
+    await button("连载样书，共 2 卷").click();
+    const picker = page.getByRole("dialog", { name: "连载样书 分卷" });
+    await picker.locator(".volume-picker__item").nth(1).click();
+    const secondId = original[1].id;
+    await page.waitForFunction((id) => JSON.parse(localStorage.getItem("moyue.progress.v1") || "{}")[id]?.cfi, secondId);
+    await button("回到书架").click();
+    const marks = await page.evaluate((id) => {
+      const progress = JSON.parse(localStorage.getItem("moyue.progress.v1"))[id];
+      const location = { cfi: progress.cfi, chapter: progress.chapter, percent: progress.percent, createdAt: 1 };
+      localStorage.setItem("moyue.bookmarks.v1", JSON.stringify({ [id]: [{ ...location, id: "bookmark" }] }));
+      localStorage.setItem("moyue.highlights.v1", JSON.stringify({ [id]: [{
+        ...location, id: "highlight", color: "gold", text: "正文", note: "连载笔记", updatedAt: 1,
+      }] }));
+      return ["moyue.progress.v1", "moyue.bookmarks.v1", "moyue.highlights.v1"].map((key) => localStorage.getItem(key));
+    }, secondId);
+
+    const more = button("《连载样书》的更多操作");
+    await more.click();
+    await button("开启追更").click();
+    await button("检查《连载样书》的更新").waitFor();
+    await page.waitForFunction(() => window.serialSearches > 0);
+    await page.evaluate(() => localStorage.setItem("fixture.serialRevision", "2"));
+    await page.reload();
+    const update = button("更新《连载样书》");
+    await update.waitFor();
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 0);
+    await button("切换为列表模式").click();
+    await update.click();
+    await page.getByText("重试更新", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(storedSerialVolumes), original);
+
+    rejectThirdVolume = false;
+    await update.click();
+    await button("连载样书，共 3 卷").waitFor();
+    const after = await page.evaluate(storedSerialVolumes);
+    assert.equal(after.length, 3);
+    assert.deepEqual(after.slice(0, 2), original);
+    assert.equal(after[2].groupId, original[0].groupId);
+    assert.equal(after[2].part, 3);
+    assert.deepEqual(await page.evaluate(() =>
+      ["moyue.progress.v1", "moyue.bookmarks.v1", "moyue.highlights.v1"].map((key) => localStorage.getItem(key))), marks);
+
+    await more.click();
+    await button("取消追更").click();
+    await page.reload();
+    await more.click();
+    await button("开启追更").waitFor();
+    assert.equal(await page.evaluate(() => window.serialSearches), 0);
+  }, { mode: "online", files: (route, pathname) => {
+    const number = Number(/\/(\d+)\.epub$/.exec(pathname)?.[1]);
+    if (!volumes[number - 1] || (number === 3 && rejectThirdVolume)) return route.fulfill({ status: 503 });
+    return route.fulfill({ contentType: "application/epub+zip", body: volumes[number - 1] });
+  } });
+});
+
+async function openLegacySerialDetail(page, localFiles) {
+  await page.addInitScript({ content: serialVolumeTransport });
+  await page.goto(origin);
+  await page.locator('input[type="file"][multiple]').setInputFiles(localFiles.map((buffer, i) => ({
+    name: `旧书${i}.epub`, mimeType: "application/epub+zip", buffer,
+  })));
+  await page.getByRole("button", { name: "回到书架", exact: true }).click();
+  await page.getByRole("button", { name: "书城", exact: true }).click();
+  await page.getByRole("tab", { name: "轻小说文库" }).click();
+  await page.getByRole("button", { name: "连载样书，作者甲", exact: true }).click();
+  return page.getByRole("dialog", { name: "连载样书 详情" });
+}
+
+test("Online verifies a legacy EPUB before linking it, then keeps its ID and follows the new stack", { timeout: 35_000 }, async () => {
+  const local = await serialVolumeFile(1, "《连载样书》");
+  const first = await serialVolumeFile(1);
+  const second = await serialVolumeFile(2);
+  let wrongFirst = true;
+  await withPage(async (page) => {
+    const detail = await openLegacySerialDetail(page, [local]);
+    const link = detail.getByRole("button", { name: "关联书架旧版" });
+    const original = await page.evaluate(storedSerialVolumes);
+    await link.click();
+    await detail.getByText(/原书和笔记已保留/).waitFor();
+    assert.deepEqual(await page.evaluate(storedSerialVolumes), original);
+    assert.equal(await detail.getByRole("button", { name: "取消追更" }).count(), 0);
+    wrongFirst = false;
+    await link.click();
+    await detail.getByRole("button", { name: "取消追更" }).waitFor();
+    await page.getByRole("button", { name: "关闭详情" }).click();
+    await page.getByRole("button", { name: "返回书架" }).click();
+    await page.getByRole("button", { name: "连载样书，共 2 卷" }).waitFor();
+    const updated = await page.evaluate(storedSerialVolumes);
+    assert.equal(updated.length, 2);
+    assert.equal(updated[0].id, original[0].id);
+    assert.deepEqual(updated[0].sha256, original[0].sha256);
+    assert.ok(updated[0].groupId && updated[1].groupId === updated[0].groupId);
+  }, { mode: "online", files: (route, pathname) => route.fulfill({
+    contentType: "application/epub+zip", body: pathname.endsWith("/1.epub") && !wrongFirst ? first : second,
+  }) });
+});
+
+test("Online keeps linking unavailable when two different legacy books share the store title", async () => {
+  const books = await Promise.all([1, 2].map((number) => serialVolumeFile(number, "连载样书")));
+  await withPage(async (page) => {
+    const detail = await openLegacySerialDetail(page, books);
+    await detail.getByRole("button", { name: "只放进书架" }).waitFor();
+    assert.equal((await page.evaluate(storedSerialVolumes)).length, 2);
+    assert.equal(await detail.getByRole("button", { name: "关联书架旧版" }).count(), 0);
+    assert.equal(await page.evaluate(() => window.storeJobs.starts.length), 0);
+  }, { mode: "online" });
 });

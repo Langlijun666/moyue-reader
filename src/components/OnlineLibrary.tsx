@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { BookMeta, StoreSource } from "../types";
+import { useEffect, useRef, useState } from "react";
+import type { StoreSource } from "../types";
 import {
-  indexStoreBooks, loadStoreWishlist, saveStoreWishlist, STORE_SOURCES, storeKey, type StoreEntry,
+  loadStoreWishlist, saveStoreWishlist, STORE_SOURCES, storeKey, type StoreEntry,
 } from "../lib/storeCatalog";
-import type { StoreImportProps } from "../lib/storeDownloads";
-import { useStoreDownloads, type StoreDownloadJob } from "../lib/useStoreDownloads";
+import type { StoreDownloadJob } from "../lib/useStoreDownloads";
+import type { OnlineShelf } from "../lib/useLibrarySerials";
 import { Icon } from "./Icons";
 import { GutenbergStore } from "./GutenbergStore";
 import { BookStore } from "./BookStore";
@@ -16,10 +16,9 @@ import { StoreDownloadPanel, StoreJobStatus } from "./StoreDownloadPanel";
 interface OnlineLibraryProps {
   open: boolean;
   downloadsOpen: boolean;
-  books: BookMeta[];
   onClose: () => void;
   onCloseDownloads: () => void;
-  onImport: StoreImportProps["onImport"];
+  serials: OnlineShelf;
   onOpenBooks: (ids: string[]) => void;
 }
 
@@ -32,15 +31,14 @@ const VIEWS: { id: StoreView; label: string }[] = [
 ];
 
 export function OnlineLibrary({
-  open, downloadsOpen, books, onClose, onCloseDownloads, onImport, onOpenBooks,
+  open, downloadsOpen, onClose, onCloseDownloads, serials, onOpenBooks,
 }: OnlineLibraryProps) {
   const [view, setView] = useState<StoreView>("online");
   const [visited, setVisited] = useState<StoreView[]>([]);
   const [detail, setDetail] = useState<StoreEntry | null>(null);
   const [wishlist, setWishlist] = useState(loadStoreWishlist);
   const [wishlistError, setWishlistError] = useState(false);
-  const shelf = useMemo(() => indexStoreBooks(books), [books]);
-  const { jobs, start, cancel, dismiss } = useStoreDownloads(onImport);
+  const { shelf, downloads: { jobs, start, cancel, dismiss } } = serials;
   const containerRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
   const { term, results, submit, retry: retrySearch } = useStoreSearch();
@@ -84,7 +82,10 @@ export function OnlineLibrary({
     }
   };
 
-  const retry = (job: StoreDownloadJob) => { void download(job.entry, false); };
+  const retry = (job: StoreDownloadJob) => {
+    if (job.serialAction) serials.acquire(job.entry, job.serialAction);
+    else void download(job.entry, false);
+  };
   const onCancel = (job: StoreDownloadJob) => cancel(job.entry);
   const onDismiss = (job: StoreDownloadJob) => dismiss(job.entry);
   const select = (entry: StoreEntry) => {
@@ -195,6 +196,8 @@ export function OnlineLibrary({
             key={storeKey(detail)}
             book={detail}
             shelf={detailShelf}
+            serial={serials.forEntry(detail)}
+            onLinkLegacy={serials.canLinkLegacy(detail) ? () => serials.acquire(detail, "link") : undefined}
             saved={wishlist.some((entry) => storeKey(entry) === storeKey(detail))}
             busy={isBusy(detail.source)}
             job={job ?? undefined}

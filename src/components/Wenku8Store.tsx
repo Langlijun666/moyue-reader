@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
+import { prefersReducedMotion } from "../lib/motion";
 import {
   WENKU8_FEEDS,
   loadWenku8Feed,
@@ -29,6 +30,7 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const loadedKey = useRef<string | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
 
   const applyResult = useCallback((result: Wenku8FeedResult) => {
@@ -41,21 +43,26 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
     async (feedId: string, targetPage: number) => {
       const request = requestRef.current + 1;
       requestRef.current = request;
+      const key = `feed:${feedId}:${targetPage}`;
       const definition = WENKU8_FEEDS.find((item) => item.id === feedId) ?? WENKU8_FEEDS[0];
       setMode("feed");
       setFeed(feedId);
       setFeedTitle(definition.label);
+      setPage(targetPage);
       setLoading(true);
       setError(null);
-      setBooks([]);
+      if (loadedKey.current !== key) {
+        loadedKey.current = null;
+        setBooks([]);
+      }
       try {
         const result = await loadWenku8Feed(definition.path, targetPage);
         if (requestRef.current !== request) return;
+        loadedKey.current = `feed:${feedId}:${result.page}`;
         applyResult(result);
       } catch (loadError) {
         if (requestRef.current !== request) return;
         setError(errorMessage(loadError, "轻小说目录加载失败，请稍后再试"));
-        setBooks([]);
       } finally {
         if (requestRef.current === request) setLoading(false);
       }
@@ -68,20 +75,24 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
     if (!keyword) return;
     const request = requestRef.current + 1;
     requestRef.current = request;
+    const key = `search:${keyword}`;
     setMode("search");
     setAppliedTerm(keyword);
     setFeedTitle(`“${keyword}”的搜索结果`);
     setLoading(true);
     setError(null);
-    setBooks([]);
+    if (loadedKey.current !== key) {
+      loadedKey.current = null;
+      setBooks([]);
+    }
     try {
       const result = await searchWenku8(keyword);
       if (requestRef.current !== request) return;
+      loadedKey.current = key;
       applyResult(result);
     } catch (searchError) {
       if (requestRef.current !== request) return;
       setError(errorMessage(searchError, "搜索轻小说失败，请稍后再试"));
-      setBooks([]);
     } finally {
       if (requestRef.current === request) setLoading(false);
     }
@@ -89,12 +100,13 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
 
   useEffect(() => {
     void loadFeed(WENKU8_FEEDS[0].id, 1);
+    return () => { requestRef.current += 1; };
   }, [loadFeed]);
 
   const changePage = (target: number) => {
     if (loading || target < 1 || target === page || (target > page && !hasNext)) return;
     void loadFeed(feed, target);
-    gridRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    gridRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? "instant" : "smooth", block: "start" });
   };
 
   return (
@@ -145,13 +157,17 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
       <div className="store-bar">
         <div className="store-bar__title">
           <h3>{feedTitle}</h3>
-          <span>
+          <span role="status">
             {loading
-              ? "正在加载…"
+              ? books.length ? "正在刷新…" : "正在加载…"
               : mode === "search"
                 ? `找到 ${books.length} 本`
                 : `第 ${page} 页`}
           </span>
+          <button type="button" className="icon-button" aria-label="刷新轻小说文库" title="刷新当前列表"
+            disabled={loading} onClick={() => mode === "search" ? void runSearch(appliedTerm) : void loadFeed(feed, page)}>
+            <Icon name="refresh" size={15} />
+          </button>
         </div>
         {mode === "feed" ? (
           <div className="store-pager">
@@ -204,7 +220,7 @@ export function Wenku8Store({ onSelect }: { onSelect: (book: StoreEntry) => void
         </div>
       ) : null}
 
-      <div className="online-store__grid" ref={gridRef}>
+      <div className="online-store__grid" ref={gridRef} aria-busy={loading}>
         {loading && books.length === 0
           ? Array.from({ length: SKELETON_COUNT }, (_, index) => (
               <div

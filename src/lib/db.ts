@@ -78,21 +78,34 @@ function openDb(): Promise<IDBDatabase> {
 
 async function writeTransaction(
   stores: string | string[],
-  write: (tx: IDBTransaction) => void,
+  write: (tx: IDBTransaction, abort: (error: unknown) => void) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const db = await openDb();
+  signal?.throwIfAborted();
   const tx = db.transaction(stores, "readwrite", { durability: "strict" });
-  await new Promise<void>((resolve, reject) => {
-    let failure: unknown;
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(failure ?? tx.error ?? new Error("书库写入已取消"));
-    try {
-      write(tx);
-    } catch (error) {
-      failure = error;
-      tx.abort();
-    }
-  });
+  const cancel = () => {
+    try { tx.abort(); } catch { /* The transaction already committed. */ }
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let failure: unknown;
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(failure ?? signal?.reason ?? tx.error ?? new Error("书库写入已取消"));
+      const abort = (error: unknown) => {
+        failure = error;
+        cancel();
+      };
+      try {
+        write(tx, abort);
+      } catch (error) {
+        abort(error);
+      }
+    });
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
@@ -126,15 +139,11 @@ export async function listDeletedBooks(): Promise<BookMeta[]> {
 }
 
 export async function trashBook(id: string): Promise<void> {
-  const record = await getBook(id);
-  if (record) await putBook({ ...record, deletedAt: Date.now() });
+  await updateBookMetadata(id, { deletedAt: Date.now() });
 }
 
 export async function restoreBook(id: string): Promise<void> {
-  const record = await getBook(id);
-  if (!record) return;
-  const { deletedAt: _deletedAt, ...restored } = record;
-  await putBook(restored);
+  await updateBookMetadata(id, { deletedAt: undefined });
 }
 
 export async function purgeExpiredTrash(days = 30): Promise<void> {
@@ -187,6 +196,75 @@ export async function putBooks(records: BookRecord[]): Promise<void> {
     const books = tx.objectStore(STORE);
     for (const record of records) books.put(record);
   });
+}
+
+export async function updateBookMetadata(
+  id: string, patch: Pick<Partial<BookMeta>, "cover" | "series" | "lastOpenedAt" | "deletedAt">,
+): Promise<BookRecord | undefined> {
+  let updated: BookRecord | undefined;
+  await writeTransaction(STORE, (tx) => {
+    const store = tx.objectStore(STORE);
+    const request = store.get(id) as IDBRequest<BookRecord | undefined>;
+    request.onsuccess = () => {
+      const record = request.result;
+      if (!record || (record.deletedAt && !("deletedAt" in patch))) return;
+      updated = { ...normalizeRecord(record), ...patch };
+      store.put(updated);
+    };
+  });
+  return updated;
+}
+
+export interface BookUpdate {
+  before?: BookRecord;
+  after: BookRecord;
+}
+
+// A long download can overlap a restore, a deletion or another update. Verify
+// the exact edition that was compared before changing any volume of the set.
+export async function commitBookUpdates(updates: BookUpdate[], signal: AbortSignal): Promise<void> {
+  await writeTransaction(STORE, (tx, abort) => {
+    const store = tx.objectStore(STORE);
+    let index = 0;
+    // Request the next volume in the previous success callback so the same
+    // transaction stays active without cloning every large file at once.
+    const next = () => {
+      if (index === updates.length) return;
+      const { before, after } = updates[index++];
+      if (!before) {
+        store.add(after).onsuccess = next;
+        return;
+      }
+      const request = store.get(after.id) as IDBRequest<BookRecord | undefined>;
+      request.onsuccess = () => {
+        const current = request.result && normalizeRecord(request.result);
+        if (current) {
+          const { data, ...meta } = current;
+          const { data: expected, ...oldMeta } = before;
+          const expectedMeta = JSON.stringify(oldMeta);
+          if (JSON.stringify(meta) === expectedMeta && equalBytes(data, expected)) {
+            const { data: updated, ...newMeta } = after;
+            if (updated === expected && JSON.stringify(newMeta) === expectedMeta) next();
+            else store.put(after).onsuccess = next;
+            return;
+          }
+        }
+        abort(new Error("下载期间书架记录已改变，请重新检查更新。"));
+      };
+    };
+    next();
+  }, signal);
+}
+
+export function equalBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a === b) return true;
+  if (a.byteLength !== b.byteLength) return false;
+  const left = new Uint8Array(a);
+  const right = new Uint8Array(b);
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
 }
 
 export async function deleteBook(id: string): Promise<void> {

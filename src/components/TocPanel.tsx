@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { TocEntry } from "../types";
 import { Icon } from "./Icons";
+import { prefersReducedMotion } from "../lib/motion";
 
 interface TocPanelProps {
   toc: TocEntry[];
@@ -15,7 +16,7 @@ export function TocPanel({ toc, currentHref, onSelect, onClose }: TocPanelProps)
   const locateCurrent = useCallback((behavior: ScrollBehavior = "smooth") => {
     const active = listRef.current?.querySelector<HTMLElement>(".toc-item--active");
     if (!active) return;
-    active.scrollIntoView({ block: "center", behavior });
+    active.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "instant" : behavior });
   }, []);
 
   // Opening the TOC should land on the chapter being read, not on page one.

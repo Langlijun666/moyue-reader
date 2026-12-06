@@ -1,4 +1,5 @@
 import { createElement } from "react";
+import { serialImportRegression, serialLegacyRegression } from "./serialImport.mjs";
 import { createRoot } from "react-dom/client";
 import JSZip from "jszip";
 import { EpubCFI } from "epubjs";
@@ -13,6 +14,8 @@ import { DEFAULT_SETTINGS, PINNED_BOOKS_KEY, PROGRESS_KEY } from "../../src/lib/
 import { NeuralChunks } from "../../src/lib/neuralChunks";
 import { inspectPdf, openPdf } from "../../src/lib/pdf";
 import { PdfReader } from "../../src/components/PdfReader";
+import { useSerialFollows } from "../../src/lib/useSerialFollows";
+import { serialEntryForBook } from "../../src/lib/serialSources";
 
 const bytes = () => new Uint8Array([1, 2, 3]).buffer;
 const record = (id) => ({ id, title: id, author: "Fixture", fileName: id + ".epub", format: "epub", size: 3,
@@ -228,7 +231,7 @@ function twoPagePdf() {
   return new TextEncoder().encode(pdf).buffer;
 }
 
-async function mountDelayedPdf() {
+async function mountDelayedPdf(holdDrawing = false) {
   const data = twoPagePdf();
   const sample = openPdf(data);
   const taskPrototype = Object.getPrototypeOf(sample);
@@ -243,9 +246,29 @@ async function mountDelayedPdf() {
   let releaseFirst;
   let deliveredFirst = false;
   documentPrototype.getPage = async function (page) {
-    if (page === 1) await new Promise((resolve) => { releaseFirst = resolve; });
+    if (!holdDrawing && page === 1) await new Promise((resolve) => { releaseFirst = resolve; });
     const result = await getPage.call(this, page);
     if (page === 1) deliveredFirst = true;
+    if (holdDrawing && page === 2) {
+      const render = result.render.bind(result);
+      result.render = (options) => {
+        let cancelled = false;
+        let task;
+        const gate = new Promise((resolve) => { releaseFirst = resolve; });
+        return {
+          promise: gate.then(() => {
+            if (cancelled) return;
+            task = render(options);
+            return task.promise;
+          }),
+          cancel() {
+            cancelled = true;
+            task?.cancel();
+            releaseFirst();
+          },
+        };
+      };
+    }
     return result;
   };
   const progress = [];
@@ -257,7 +280,23 @@ async function mountDelayedPdf() {
     progress: () => [...progress], destroy: () => root.unmount(), destroyed: () => destroyed };
 }
 
+function mountSerialShelf(revision) {
+  const link = { source: "wenku8", id: "17", part: 1, total: 1, revision, title: "原书名" };
+  const book = { ...record("serial-old"), title: "自定义书名", storeLinks: [link] };
+  const books = [book];
+  function Shelf() {
+    window.serial = useSerialFollows(books, true);
+    return null;
+  }
+  const root = createRoot(document.querySelector("#reader"));
+  root.render(createElement(Shelf));
+  window.serialEntry = serialEntryForBook(book, link);
+}
+
 window.regressions = {
+  mountSerialShelf,
+  serialImportRegression,
+  serialLegacyRegression: () => serialLegacyRegression(prepareLegacyVolumes, async () => (await epubFixture()).arrayBuffer()),
   transactionRollback, backupRollback, prepareInterruptedRestore,
   prepareLegacyVolumes, legacyBatches,
   splitIdentity, txtAnchor, neuralSessions, mountDelayedPdf,

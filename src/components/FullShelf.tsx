@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { prefersReducedMotion } from "../lib/motion";
 import type { BookMeta, Progress } from "../types";
 import type { Category } from "../lib/categories";
 import { percentLabel } from "../lib/format";
@@ -8,8 +9,21 @@ import { IS_ANDROID } from "../lib/platform";
 
 type ShelfBook = BookMeta & { progress?: Progress; members: BookMeta[]; pinned: boolean };
 
+export interface ShelfSerialControls {
+  following: boolean;
+  checking?: boolean;
+  updating?: boolean;
+  checkedAt?: number;
+  updateLabel?: string;
+  error?: string;
+  onToggle: () => void;
+  onCheck: () => void;
+  onUpdate: () => void;
+}
+
 interface FullShelfProps {
   books: ShelfBook[];
+  serialFor?: (members: BookMeta[]) => ShelfSerialControls | undefined;
   continueReading?: { book: BookMeta; progress: Progress };
   onContinue: (book: BookMeta) => void;
   onQuickOpen: () => void;
@@ -35,6 +49,7 @@ interface FullShelfProps {
 
 export function FullShelf({
   books,
+  serialFor,
   continueReading,
   onContinue,
   onQuickOpen,
@@ -96,6 +111,46 @@ export function FullShelf({
     });
   };
   const card = layout === "grid" ? "shelf-tile" : "shelf-row";
+  const shelf = useRef<HTMLDivElement>(null);
+  const beforePin = useRef<Map<HTMLElement, DOMRect> | null>(null);
+  const pinAnimations = useRef(new Map<HTMLElement, Animation>());
+
+  useLayoutEffect(() => {
+    const positions = beforePin.current;
+    beforePin.current = null;
+    if (!positions || prefersReducedMotion()) return;
+    for (const [element, before] of positions) {
+      if (!shelf.current?.contains(element)) continue;
+      pinAnimations.current.get(element)?.cancel();
+      const after = element.getBoundingClientRect();
+      const dx = before.left - after.left;
+      const dy = before.top - after.top;
+      if (Math.hypot(dx, dy) < 1 || after.bottom <= 0 || after.top >= window.innerHeight) continue;
+      const limit = (delta: number) => Math.max(-64, Math.min(64, delta));
+      const animation = element.animate(
+        [{ transform: `translate(${limit(dx)}px, ${limit(dy)}px)` }, { transform: "none" }],
+        { duration: 180, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" },
+      );
+      pinAnimations.current.set(element, animation);
+      const forget = () => {
+        if (pinAnimations.current.get(element) === animation) pinAnimations.current.delete(element);
+      };
+      animation.onfinish = forget;
+      animation.oncancel = forget;
+    }
+  });
+
+  const togglePin = (members: BookMeta[], pinned: boolean) => {
+    if (!IS_ANDROID && !prefersReducedMotion() && shelf.current) {
+      const positions = new Map<HTMLElement, DOMRect>();
+      for (const card of shelf.current.querySelectorAll<HTMLElement>(":scope > article")) {
+        const bounds = card.getBoundingClientRect();
+        if (bounds.bottom > 0 && bounds.top < window.innerHeight) positions.set(card, bounds);
+      }
+      beforePin.current = positions;
+    }
+    onTogglePin(members, pinned);
+  };
 
   return (
     <section className="full-shelf">
@@ -259,11 +314,12 @@ export function FullShelf({
             ) : null}
           </div>
         ) : (
-          <div className={layout === "grid" ? "full-shelf__grid" : "shelf-list"}>
+          <div ref={shelf} className={layout === "grid" ? "full-shelf__grid" : "shelf-list"}>
             {filtered.map((book) => {
               const volumeCount = (book.volumeCount ?? 0) > 1 ? `共 ${book.volumeCount} 卷` : undefined;
               const progress = book.progress;
               const format = book.format === "txt" ? "TXT" : book.format === "pdf" ? "PDF" : "EPUB";
+              const serial = serialFor?.(book.members);
               return (
                 <article key={book.members.length > 1 ? `group:${book.groupId}` : book.id} className={card}>
                   <div className={`${card}__cover`} aria-hidden="true">
@@ -291,7 +347,9 @@ export function FullShelf({
                       <span className={progress ? "shelf-book-progress" : undefined}>
                         {progress ? `已读 ${percentLabel(progress.percent)}` : "未读"}
                       </span>
+                      {serial?.following ? <ShelfSerialStatus serial={serial} title={book.title} /> : null}
                     </div>
+                    {serial?.error ? <p className="shelf-serial-error" role="status">{serial.error}</p> : null}
                     {layout === "grid" && progress ? (
                       <div className="shelf-tile__track" aria-hidden="true">
                         <span style={{ width: percentLabel(progress.percent) }} />
@@ -300,7 +358,8 @@ export function FullShelf({
                   </div>
                   <ShelfBookActions
                     book={book}
-                    onTogglePin={onTogglePin}
+                    serial={serial}
+                    onTogglePin={togglePin}
                     onAssignCategories={onAssignCategories}
                     onChangeCover={onChangeCover}
                     onDelete={onDelete}
@@ -315,15 +374,43 @@ export function FullShelf({
   );
 }
 
+function ShelfSerialStatus({ serial, title }: { serial: ShelfSerialControls; title: string }) {
+  const { checking, updating, checkedAt, updateLabel, error } = serial;
+  const busy = checking || updating;
+  let label = checkedAt ? "已是最新" : "追更中";
+  if (updateLabel) label = updateLabel;
+  if (error) label = updateLabel ? "重试更新" : "重试检查";
+  if (checking) label = "正在检查…";
+  if (updating) label = "正在更新…";
+  const action = updateLabel ? `更新《${title}》` : `检查《${title}》的更新`;
+  return (
+    <button
+      type="button"
+      className={updateLabel ? "shelf-serial-status has-update" : "shelf-serial-status"}
+      aria-label={action}
+      aria-description={error || label}
+      aria-busy={!!busy}
+      disabled={busy}
+      title={checkedAt ? `${action}（上次检查 ${new Date(checkedAt).toLocaleString()}）` : action}
+      onClick={updateLabel ? serial.onUpdate : serial.onCheck}
+    >
+      <Icon name={updateLabel ? "download" : "refresh"} size={12} />
+      <span>{label}</span>
+    </button>
+  );
+}
+
 type ShelfBookActionsProps = Pick<FullShelfProps, "onTogglePin" | "onAssignCategories" | "onChangeCover" | "onDelete"> & {
   book: ShelfBook;
+  serial?: ShelfSerialControls;
 };
 
-function ShelfBookActions({ book, onTogglePin, onAssignCategories, onChangeCover, onDelete }: ShelfBookActionsProps) {
+function ShelfBookActions({ book, serial, onTogglePin, onAssignCategories, onChangeCover, onDelete }: ShelfBookActionsProps) {
   const [menu, setMenu] = useState<"above" | "below" | null>(null);
   const disclosure = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menuId = useId();
+  const single = book.members.length === 1;
 
   useEffect(() => {
     if (!menu) return;
@@ -351,7 +438,7 @@ function ShelfBookActions({ book, onTogglePin, onAssignCategories, onChangeCover
       >
         <Icon name="pin" size={15} />
       </button>
-      {book.members.length === 1 ? (
+      {single || serial ? (
         <div
           className="shelf-more"
           ref={disclosure}
@@ -374,23 +461,44 @@ function ShelfBookActions({ book, onTogglePin, onAssignCategories, onChangeCover
             aria-controls={menu ? menuId : undefined}
             title="更多操作"
             onClick={(event) => {
-              const availableBelow = window.innerHeight - event.currentTarget.getBoundingClientRect().bottom;
-              setMenu(menu ? null : availableBelow < 128 ? "above" : "below");
+              const bounds = event.currentTarget.getBoundingClientRect();
+              const availableBelow = window.innerHeight - bounds.bottom;
+              const actions = (single ? 3 : 0) + (serial ? (serial.following ? 2 : 1) : 0);
+              const fitsBetterAbove = availableBelow < 16 + actions * 34 && bounds.top > availableBelow;
+              setMenu(menu ? null : fitsBetterAbove ? "above" : "below");
             }}
           >
             <Icon name="more" size={16} />
           </button>
           {menu ? (
             <div id={menuId} className={`shelf-book-menu shelf-book-menu--${menu}`}>
-              <button type="button" onClick={() => { closeMenu(); onAssignCategories(book); }}>
-                <Icon name="tag" size={15} />加入分类
-              </button>
-              <button type="button" onClick={() => { closeMenu(); onChangeCover(book); }}>
-                <Icon name="image" size={15} />更换封面
-              </button>
-              <button type="button" className="shelf-book-menu__remove" onClick={() => { closeMenu(); onDelete(book); }}>
-                <Icon name="trash" size={15} />从书架移除
-              </button>
+              {serial ? (
+                <>
+                  <button type="button" aria-pressed={serial.following}
+                    onClick={() => { closeMenu(); serial.onToggle(); }}>
+                    <Icon name="bookmark" size={15} />{serial.following ? "取消追更" : "开启追更"}
+                  </button>
+                  {serial.following ? (
+                    <button type="button" disabled={serial.checking || serial.updating}
+                      onClick={() => { closeMenu(); serial.onCheck(); }}>
+                      <Icon name="refresh" size={15} />检查更新
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+              {single ? (
+                <>
+                  <button type="button" onClick={() => { closeMenu(); onAssignCategories(book); }}>
+                    <Icon name="tag" size={15} />加入分类
+                  </button>
+                  <button type="button" onClick={() => { closeMenu(); onChangeCover(book); }}>
+                    <Icon name="image" size={15} />更换封面
+                  </button>
+                  <button type="button" className="shelf-book-menu__remove" onClick={() => { closeMenu(); onDelete(book); }}>
+                    <Icon name="trash" size={15} />从书架移除
+                  </button>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>

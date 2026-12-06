@@ -51,8 +51,8 @@ const weightOptions: { value: FontWeight; label: string }[] = [
 
 const pageEffects: { id: PageEffect; label: string; hint: string }[] = [
   { id: "sweep", label: "纸页扫光", hint: "轻盈" },
-  { id: "curl", label: "3D 翻页", hint: "立体" },
-  { id: "slide", label: "横向滑动", hint: "利落" },
+  { id: "curl", label: "3D 翻页", hint: "纸页卷起" },
+  { id: "slide", label: "横向滑动", hint: "快速滑入" },
   { id: "fade", label: "淡入", hint: "安静" },
   { id: "zoom", label: "轻微缩放", hint: "柔和" },
   { id: "none", label: "无动画", hint: "最快" },
@@ -201,6 +201,7 @@ export function SettingsPanel({
             {pageEffects.map((effect) => (
               <button
                 key={effect.id}
+                aria-pressed={settings.pageEffect === effect.id}
                 className={
                   settings.pageEffect === effect.id
                     ? "page-effect-option page-effect-option--active"

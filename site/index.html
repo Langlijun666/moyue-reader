@@ -123,7 +123,7 @@
           <p>书架和书城共用同一条左侧导航。书城里既有分类热榜，也有 Project Gutenberg 公版书；按分类翻一翻、搜个书名，整本下载成 TXT 就进了自己的书架，还会自动补上封面。不需要账号。</p>
         </div>
         <img class="online-banner__shot" src="assets/online-store.png" alt="书城封面网格" />
-        <a class="download-button download-button--online" id="onlineBannerButton" href="https://github.com/Langlijun666/moyue-reader/releases/download/online-v0.34.14/Moyue.Online_0.34.14_x64-setup.exe" target="_blank" rel="noreferrer">
+        <a class="download-button download-button--online" id="onlineBannerButton" href="https://github.com/Langlijun666/moyue-reader/releases/download/online-v0.34.19/Moyue.Online_0.34.19_x64-setup.exe" target="_blank" rel="noreferrer">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14" /></svg>
           <span><strong>下载 Online</strong><small>线上书城 + 公版书 · Windows</small></span>
         </a>
@@ -287,14 +287,14 @@
           </div>
           <div class="download-panel__action">
             <div class="download-choices">
-              <a class="download-button download-button--large" id="downloadLocalBottom" href="https://github.com/Langlijun666/moyue-reader/releases/download/local-v0.34.14/Moyue_0.34.14_x64-setup.exe" target="_blank" rel="noreferrer">
+              <a class="download-button download-button--large" id="downloadLocalBottom" href="https://github.com/Langlijun666/moyue-reader/releases/download/local-v0.34.18/Moyue_0.34.18_x64-setup.exe" target="_blank" rel="noreferrer">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14" /></svg>
                 <span>
                   <strong>下载 Local</strong>
                   <small id="downloadMetaBottom">本地版 · Windows 10 / 11</small>
                 </span>
               </a>
-              <a class="download-button download-button--large download-button--online" id="downloadOnlineBottom" href="https://github.com/Langlijun666/moyue-reader/releases/download/online-v0.34.14/Moyue.Online_0.34.14_x64-setup.exe" target="_blank" rel="noreferrer">
+              <a class="download-button download-button--large download-button--online" id="downloadOnlineBottom" href="https://github.com/Langlijun666/moyue-reader/releases/download/online-v0.34.19/Moyue.Online_0.34.19_x64-setup.exe" target="_blank" rel="noreferrer">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14" /></svg>
                 <span>
                   <strong>下载 Online</strong>
@@ -313,6 +313,53 @@
           <h2>最近更新。</h2>
         </div>
         <div class="changelog-grid">
+          <article class="changelog-card">
+            <div class="changelog-card__head">
+              <strong>Windows Online v0.34.19</strong>
+              <span>2026.12</span>
+            </div>
+            <h3>连载追更</h3>
+            <ul>
+              <li>启动时检查已关注的书，书架提示可下载的更新</li>
+              <li>新卷加入原书堆，保留阅读进度、书签和笔记</li>
+              <li>可通过书城详情关联书架里的旧版</li>
+            </ul>
+          </article>
+          <article class="changelog-card">
+            <div class="changelog-card__head">
+              <strong>Windows v0.34.18</strong>
+              <span>2026.12</span>
+            </div>
+            <h3>翻动真实书页</h3>
+            <ul>
+              <li>3D 翻页时文字和插图随书页一起卷起</li>
+              <li>滑动和淡入更快，连续按键可打断动画</li>
+              <li>触控板支持横向翻页，缩放时准确保存阅读位置</li>
+            </ul>
+          </article>
+          <article class="changelog-card">
+            <div class="changelog-card__head">
+              <strong>Windows v0.34.17</strong>
+              <span>2026.12</span>
+            </div>
+            <h3>阅读设置悬浮</h3>
+            <ul>
+              <li>打开和关闭设置时保持正文宽度与阅读位置</li>
+              <li>调整字号和行距仍可实时预览</li>
+            </ul>
+          </article>
+          <article class="changelog-card">
+            <div class="changelog-card__head">
+              <strong>Windows v0.34.16</strong>
+              <span>2026.11</span>
+            </div>
+            <h3>翻页更快，刷新更稳</h3>
+            <ul>
+              <li>连续翻页按页面就绪处理，支持系统减少动态效果</li>
+              <li>面板开合节奏统一，置顶时书卡短距离移动</li>
+              <li>PDF 换页和 Online 列表刷新保留当前画面</li>
+            </ul>
+          </article>
           <article class="changelog-card">
             <div class="changelog-card__head">
               <strong>Windows v0.34.14</strong>
@@ -499,6 +546,6 @@
       <p class="footer__meta">MIT License · 本地优先 · 离线可读</p>
     </footer>
 
-    <script src="app.js?v=0.34.14"></script>
+    <script src="app.js?v=0.34.19"></script>
   </body>
 </html>

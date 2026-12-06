@@ -5,10 +5,13 @@ import type { StoreDownloadJob } from "../lib/useStoreDownloads";
 import { Icon } from "./Icons";
 import { Modal } from "./Modal";
 import { StoreJobStatus } from "./StoreDownloadPanel";
+import type { ShelfSerialControls } from "./FullShelf";
 
 interface StoreBookDetailProps {
   book: StoreEntry;
   shelf?: StoreShelfStatus;
+  serial?: ShelfSerialControls;
+  onLinkLegacy?: () => void;
   saved: boolean;
   wishlistError: boolean;
   busy: boolean;
@@ -23,7 +26,7 @@ interface StoreBookDetailProps {
 }
 
 export function StoreBookDetail({
-  book, shelf, saved, wishlistError, busy, job, onClose, onToggleSaved, onRead, onDownload, onCancel, onRetry, onDismiss,
+  book, shelf, serial, onLinkLegacy, saved, wishlistError, busy, job, onClose, onToggleSaved, onRead, onDownload, onCancel, onRetry, onDismiss,
 }: StoreBookDetailProps) {
   const [detail, setDetail] = useState(book);
   const [loading, setLoading] = useState(book.source === "online");
@@ -65,6 +68,9 @@ export function StoreBookDetail({
           {error ? <p className="store-sheet__error">简介暂时无法加载。</p> : null}
           {intro ? <p className="store-sheet__intro">{intro}</p> : null}
           {shelf ? <p className="store-sheet__notice">{storeShelfLabel(shelf)}</p> : null}
+          {!shelf && onLinkLegacy ? (
+            <p className="store-sheet__notice">书架中已有同名旧版。关联时会联网核对正文，匹配后在原书上开启追更。</p>
+          ) : null}
           <div className="store-sheet__actions">
             {shelf ? <button type="button" className="button button--primary" onClick={onRead}>
               <Icon name="book" size={16} />{ready ? "打开阅读" : "阅读已入库的卷"}
@@ -75,6 +81,20 @@ export function StoreBookDetail({
             </button> : null}
             {!ready && job?.phase !== "partial" ? <button type="button" className="button button--ghost" disabled={busy}
               onClick={() => onDownload(detail, false)}>{shelf ? "继续下载" : "只放进书架"}</button> : null}
+            {!shelf && onLinkLegacy ? (
+              <button type="button" className="button button--ghost" disabled={busy} onClick={onLinkLegacy}>
+                <Icon name="bookmark" size={15} />关联书架旧版
+              </button>
+            ) : null}
+            {serial ? <>
+              <button type="button" className="button button--ghost" aria-pressed={serial.following}
+                onClick={serial.onToggle}>{serial.following ? "取消追更" : "开启追更"}</button>
+              {serial.following && <button type="button" className="button button--ghost"
+                disabled={busy || serial.checking} onClick={serial.updateLabel ? serial.onUpdate : serial.onCheck}>
+                {serial.updating ? "正在更新…" : serial.checking ? "正在检查…" :
+                  serial.updateLabel === "书源有更新" ? "获取更新" : serial.updateLabel ?? "检查章节更新"}
+              </button>}
+            </> : null}
             <button type="button" className="button button--ghost" aria-pressed={saved} onClick={() => onToggleSaved(detail)}>
               <Icon name="bookmark" size={15} />{saved ? "取消想读" : "加入想读"}
             </button>
@@ -82,6 +102,7 @@ export function StoreBookDetail({
               onClick={() => void openStorePage(detail.url)}>在原站打开</button> : null}
           </div>
           {wishlistError ? <p className="store-sheet__error" role="alert">未能保存想读列表，请重试。</p> : null}
+          {serial?.error && serial.error !== job?.error ? <p className="store-sheet__error" role="status">{serial.error}</p> : null}
           {busy && job?.phase !== "active" && !ready ? <p className="store-sheet__notice">此书源还有其他下载任务。</p> : null}
           {job ? <StoreJobStatus job={job} onCancel={onCancel} onRetry={onRetry} onDismiss={onDismiss} canRetry={!busy} /> : null}
         </div>

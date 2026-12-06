@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BookMeta, BookRecord, ImportResult, Progress, ReaderSettings, StoreBookLink, VolumeIdentity } from "./types";
 import { ensureDownloadActive } from "./lib/storeDownloads";
-import { linkStoreBook } from "./lib/storeCatalog";
+import { useEditionShelf } from "./lib/useLibrarySerials";
+import { serialRevision } from "./lib/serialSources";
+import { applySerialUpdate } from "./lib/serialImport";
+import { bookLinks, linkStoreBook } from "./lib/storeCatalog";
 import {
   deleteBook,
   getBackground,
@@ -13,6 +16,7 @@ import {
   putBooks,
   restoreBook,
   trashBook,
+  updateBookMetadata,
 } from "./lib/db";
 import { inspectEpub, sha256Hex } from "./lib/epub";
 import { findDerivedBook } from "./lib/derivedBook";
@@ -616,8 +620,19 @@ export default function App() {
         const existing = sourceKey
           ? await findDerivedBook(libraryRef.current, sourceKey, info, data, options.volume)
           : await getBook(info.id);
-        if (existing && !existing.deletedAt && options.skipExisting && !sourceKey) {
-          await rememberLink(existing, options.storeLink);
+        // A followed book keeps its original ID when chapters are appended.
+        // Reimporting the old file must not write its earlier text over the update.
+        const serialCopy = existing && bookLinks(existing).some((link) => link.source !== "gutenberg");
+        if (existing && !sourceKey && (serialCopy || (options.skipExisting && !existing.deletedAt))) {
+          const kept = existing.deletedAt ? await updateBookMetadata(existing.id, { deletedAt: undefined }) : existing;
+          if (!kept) throw new Error("书架记录已改变，请重试。");
+          if (existing.deletedAt) {
+            libraryRef.current = [stripData(kept), ...libraryRef.current.filter((book) => book.id !== kept.id)];
+            setLibrary(libraryRef.current);
+            setDeletedBooks((books) => books.filter((book) => book.id !== kept.id));
+          }
+          await rememberLink(kept, options.storeLink);
+          if (openAfter && !options.skipExisting) setActive(kept);
           return { status: "skipped", count: 1, bookId: existing.id };
         }
         const now = Date.now();
@@ -684,6 +699,28 @@ export default function App() {
     },
     [],
   );
+
+  function queueStoreWrite<T>(write: () => Promise<T>): Promise<T> {
+    const task = storeImportQueue.current.then(write);
+    storeImportQueue.current = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  const serials = useEditionShelf(library, (file, coverUrl, volume, signal, storeLink) => queueStoreWrite(() => {
+    ensureDownloadActive(signal);
+    return importFile(file, { open: false, coverUrl, volume, storeLink, skipExisting: true, silent: true });
+  }), (entry, ids, files, signal, legacy) =>
+    queueStoreWrite(async () => {
+      const result = await applySerialUpdate(entry, ids, files, signal, serialRevision(entry), legacy);
+      const updated = new Map(result.books.map((book) => [book.id, book]));
+      const merge = (current: BookMeta[]) => {
+        const existing = new Set(current.map((book) => book.id));
+        return [...current.map((book) => updated.get(book.id) ?? book), ...result.books.filter((book) => !existing.has(book.id))];
+      };
+      libraryRef.current = merge(libraryRef.current);
+      setLibrary(merge);
+      return { bookId: result.books[0].id, changed: result.changed };
+    }), setToast);
 
   const onPickFile = (files: FileList | null) => {
     const list = [...(files ?? [])];
@@ -937,9 +974,7 @@ export default function App() {
 
   const batchSetSeries = async (ids: string[], series: string) => {
     for (const id of ids) {
-      const record = await getBook(id);
-      if (!record) continue;
-      await putBook({ ...record, series });
+      await updateBookMetadata(id, { series });
     }
     setLibrary((books) =>
       books.map((book) => (ids.includes(book.id) ? { ...book, series } : book)),
@@ -950,9 +985,7 @@ export default function App() {
   const batchSetCover = async (ids: string[], file: File) => {
     const cover = await imageFileToCover(file);
     for (const id of ids) {
-      const record = await getBook(id);
-      if (!record) continue;
-      await putBook({ ...record, cover });
+      await updateBookMetadata(id, { cover });
     }
     setLibrary((books) =>
       books.map((book) => (ids.includes(book.id) ? { ...book, cover } : book)),
@@ -974,15 +1007,12 @@ export default function App() {
     setBusy(true);
     try {
       const cover = await imageFileToCover(file);
-      const record = active?.id === target.id ? active : await getBook(target.id);
-      if (!record) throw new Error("找不到这本书，请重新导入");
-
-      const updated = { ...record, cover };
-      await putBook(updated);
+      const updated = await updateBookMetadata(target.id, { cover });
+      if (!updated) throw new Error("找不到这本书，请重新导入");
       setLibrary((books) =>
         books.map((book) => (book.id === updated.id ? { ...book, cover } : book)),
       );
-      if (active?.id === updated.id) setActive(updated);
+      setActive((current) => current?.id === updated.id ? { ...current, cover } : current);
       setToast("封面已更新");
     } catch (error) {
       console.error(error);
@@ -996,15 +1026,13 @@ export default function App() {
     if (busy && !fromStore) return;
     setBusy(true);
     try {
-      const record = await getBook(book.id);
-      if (!record) {
+      const openedAt = Date.now();
+      const updated = await updateBookMetadata(book.id, { lastOpenedAt: openedAt });
+      if (!updated) {
         setLibrary((books) => books.filter((item) => item.id !== book.id));
         setToast("这本书的本地文件不见了，请重新导入");
         return;
       }
-      const openedAt = Date.now();
-      const updated = { ...record, lastOpenedAt: openedAt };
-      await putBook(updated);
       setActive(updated);
       setLibrary((books) => [
         { ...(books.find((item) => item.id === updated.id) ?? stripData(updated)), lastOpenedAt: openedAt },
@@ -1350,21 +1378,13 @@ export default function App() {
       ) : null}
 
       <main className="workspace">
-        {IS_ONLINE_EDITION ? (
+        {serials ? (
           <OnlineLibrary
             open={onlineLibraryOpen && !active}
             downloadsOpen={storeDownloadsOpen}
-            books={library}
             onClose={() => setOnlineLibraryOpen(false)}
             onCloseDownloads={() => setStoreDownloadsOpen(false)}
-            onImport={(file, coverUrl, volume, signal, storeLink) => {
-              const task = storeImportQueue.current.then(() => {
-                ensureDownloadActive(signal);
-                return importFile(file, { open: false, coverUrl, volume, storeLink, skipExisting: true, silent: true });
-              });
-              storeImportQueue.current = task.then(() => undefined, () => undefined);
-              return task;
-            }}
+            serials={serials}
             onOpenBooks={(ids) => {
               const books = libraryRef.current.filter((book) => ids.includes(book.id))
                 .sort((a, b) => (progressMap[b.id]?.updatedAt ?? 0) - (progressMap[a.id]?.updatedAt ?? 0) ||
@@ -1403,6 +1423,7 @@ export default function App() {
         ) : onlineLibraryOpen && IS_ONLINE_EDITION ? null : (
           <FullShelf
             books={shelf}
+            serialFor={serials?.forShelf}
             continueReading={continueReading}
             onContinue={(book) => void openBookDirect(book)}
             onQuickOpen={() => setQuickOpen(true)}
